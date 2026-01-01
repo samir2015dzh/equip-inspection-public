@@ -1,0 +1,94 @@
+{# 填表页与补充上报页共用的页面脚本。没有脚本时表单按普通方式提交（303 到收据页），功能不变，只是没有进度条与草稿。
+   ① 带进度条的提交（#2 范围 2）：只有服务器回「已收妥」才跳收据页显示提交成功；失败时照片和内容留在本页，点「重试提交」
+      原样再发一次；每个页面一个提交编号 submit_id，重发时服务器认出「已经收过」，不会生成重复版本；
+      上传中、或选了照片还没提交成功时，关页/返回弹出提醒（beforeunload）。
+      要先过滑块时（#9 第 1 条，服务器回 slider=true）弹出滑块（slider_widget.html），通过后自动重发这次提交，内容和照片都不用重填。
+   ② 本地草稿暂存（#9 第 3 条）：文字进 localStorage、照片进 IndexedDB；误关、刷新、杀进程后重扫同一个码自动恢复，
+      服务器确认收妥才清。服务器带着问题提示回来的页面（data-fresh=0）以服务器回填的内容为准，不用草稿覆盖。
+      #12 第 7 条：照片写进本机存储成功后在该上传项上发 draftsaved 事件，填表页据此当场提示「铭牌照已暂存本机」；
+      恢复出照片后在 document 上发 draftrestored，故障照缩略图据此重画。
+   ③ 数值项实时飘红（#10 第 5 条）：判定口径与 ei_core::item_rules::value_out_of_range 一致（改口径须两处同步）——
+      有下限时 值<下限 或（值=下限且下限不含边界）超限；上限同理；不是数字不判。只提醒不拦截，提交后系统自动判异常。
+   签名记住上次姓名与最近 3 个姓名快捷切换在 base.html（#12 第 5 条）。 #}
+<script>
+(function(){
+  var form=document.querySelector('form[data-async-submit]');if(!form)return;
+  var draftKey=form.dataset.draftKey,fresh=form.dataset.fresh==='1';
+  // ---- ③ 数值飘红
+  function outOfRange(box){var text=box.value.trim();if(text==='')return false;var v=Number(text);if(isNaN(v))return false;
+    if(box.dataset.low!==undefined){var lo=Number(box.dataset.low),loIn=box.dataset.lowInclusive!=='0';if(v<lo||(v===lo&&!loIn))return true;}
+    if(box.dataset.high!==undefined){var hi=Number(box.dataset.high),hiIn=box.dataset.highInclusive!=='0';if(v>hi||(v===hi&&!hiIn))return true;}
+    return false;}
+  window.outOfRange=outOfRange;
+  function refreshRange(box){var holder=box.closest('.item'),alert=holder&&holder.querySelector('.range-alert'),bad=outOfRange(box);
+    box.classList.toggle('out-of-range',bad);if(alert){alert.hidden=!bad;alert.textContent=bad?('实测值 '+box.value.trim()+' 超出正常范围（'+box.dataset.rangeText+'），提交后将自动判为异常。请核对小数点是否填错。'):'';}return bad;}
+  form.querySelectorAll('input[data-range-check]').forEach(function(box){
+    if(box.dataset.low===undefined&&box.dataset.high===undefined)return;
+    box.addEventListener('input',function(){refreshRange(box);});
+    box.addEventListener('change',function(){if(!refreshRange(box))return;
+      if(!window.confirm('「'+box.dataset.itemName+'」实测值 '+box.value.trim()+' 超出正常范围\n标准：'+box.dataset.rangeText+'\n\n请核对小数点是否填错。\n确定＝数值无误、保留（提交后自动判异常）\n取消＝回去修改')){box.focus();}});
+  });
+  // ---- ② 草稿
+  function textFields(){return [].slice.call(form.elements).filter(function(el){return el.name&&el.type!=='file'&&el.name!=='open_id'&&el.name!=='biz_date'&&el.name!=='shift_key';});}
+  function saveText(){try{var data={};textFields().forEach(function(el){if(el.type==='radio'||el.type==='checkbox'){if(el.checked)data[el.name+'='+el.value]=1;}else data[el.name]=el.value;});
+    localStorage.setItem('draft:'+draftKey,JSON.stringify(data));}catch(e){}}
+  function idb(cb){if(!window.indexedDB)return;var r=indexedDB.open('ei-drafts',1);r.onupgradeneeded=function(){r.result.createObjectStore('files');};r.onsuccess=function(){cb(r.result);};}
+  function saved(el){try{el.dispatchEvent(new CustomEvent('draftsaved',{bubbles:true}));}catch(e){}}
+  function saveFiles(changed){idb(function(db){var files={};form.querySelectorAll('input[type=file]').forEach(function(el){if(el.files&&el.files[0])files[el.name]=el.files[0];});
+    try{var tx=db.transaction('files','readwrite');tx.objectStore('files').put(files,draftKey);tx.oncomplete=function(){if(changed)saved(changed);};}catch(e){}});}
+  function clearDraft(){try{localStorage.removeItem('draft:'+draftKey);}catch(e){}idb(function(db){try{db.transaction('files','readwrite').objectStore('files').delete(draftKey);}catch(e){}});}
+  if(fresh){try{var stored=JSON.parse(localStorage.getItem('draft:'+draftKey)||'null');
+    if(stored){textFields().forEach(function(el){if(el.type==='radio'||el.type==='checkbox')el.checked=!!stored[el.name+'='+el.value];else if(stored[el.name]!==undefined)el.value=stored[el.name];});
+      var note=document.getElementById('draft-restored');if(note)note.hidden=false;}}catch(e){}
+    idb(function(db){try{var q=db.transaction('files').objectStore('files').get(draftKey);q.onsuccess=function(){var files=q.result;if(!files||!window.DataTransfer)return;
+      Object.keys(files).forEach(function(name){var el=form.querySelector('input[type=file][name="'+name+'"]');if(!el)return;var dt=new DataTransfer();dt.items.add(files[name]);el.files=dt.files;saved(el);});
+      try{document.dispatchEvent(new CustomEvent('draftrestored'));}catch(e){}};}catch(e){}});}
+  form.addEventListener('input',saveText);form.addEventListener('change',function(e){saveText();if(e.target.type==='file')saveFiles(e.target);});
+  // ---- ① 带进度条提交（#28④：超时与取消上传自救；#28⑥：收妥及 bfcache 返回刷新 submit_id）
+  if(!window.FormData||!window.XMLHttpRequest)return;
+  function newSubmitId(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():(Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));}
+  if(!form.elements['submit_id'].value)form.elements['submit_id'].value=newSubmitId();
+  window.addEventListener('pageshow',function(e){if(e.persisted&&form.elements['submit_id']){form.elements['submit_id'].value=newSubmitId();}});
+  var box=document.getElementById('upload-box'),status=document.getElementById('upload-status'),bar=document.getElementById('upload-bar'),retry=document.getElementById('retry-button');
+  var cancelBtn=document.getElementById('cancel-upload-button');
+  if(!cancelBtn&&retry&&retry.parentNode){cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.id='cancel-upload-button';cancelBtn.className='secondary';cancelBtn.hidden=true;cancelBtn.textContent='取消上传';retry.parentNode.insertBefore(cancelBtn,retry.nextSibling);}
+  var uploading=false,unsent=false,activeXhr=null;
+  // #65：不限总时长，只看有没有在传——75 秒没有进展才算断（服务器 60 秒没收到字节会先回话）；传完后最多等服务器 130 秒
+  var STALL_MS=75000,CONFIRM_MS=130000,stallTimer=null,stalled=false;
+  function watch(ms){clearTimeout(stallTimer);stallTimer=setTimeout(function(){stalled=true;if(activeXhr)activeXhr.abort();},ms);}
+  form.addEventListener('change',function(e){if(e.target.type==='file'&&e.target.files.length)unsent=true;});
+  window.addEventListener('beforeunload',function(e){if(uploading||unsent){e.preventDefault();e.returnValue='照片还没有提交成功，离开会丢失本页内容';return e.returnValue;}});
+  function show(css,text){box.hidden=false;status.className=css;status.textContent=text;box.scrollIntoView({block:'center'});}
+  function finishUpload(){clearTimeout(stallTimer);uploading=false;activeXhr=null;if(cancelBtn)cancelBtn.hidden=true;}
+  // #62①：上一次其实已收妥、之后又改过内容——换新的提交编号；同一班的由操作者点「按修改提交」确认（等同勾选确认框），可填修改原因
+  function changedAfterReceived(body){form.elements['submit_id'].value=newSubmitId();
+    if(body.confirm_modify){var ok=document.createElement('input');ok.type='hidden';ok.name='confirm_modify';ok.value='1';
+      if(!form.querySelector('input[type=hidden][name=confirm_modify]'))box.appendChild(ok);
+      if(!form.elements['edit_reason']){var why=document.createElement('input');why.type='text';why.name='edit_reason';why.placeholder='修改原因（正常↔异常互改时必填）';box.insertBefore(why,retry);}
+      retry.textContent='按修改提交';}
+    show('error',body.problem);retry.hidden=false;}
+  function send(){var xhr=new XMLHttpRequest();activeXhr=xhr;uploading=true;retry.hidden=true;if(cancelBtn)cancelBtn.hidden=false;show('muted','正在上传…');bar.style.width='0';
+    xhr.open('POST',form.action);stalled=false;watch(STALL_MS);xhr.setRequestHeader('X-Submit-Mode','async');
+    xhr.upload.onprogress=function(e){watch(STALL_MS);if(e.lengthComputable){var p=Math.round(e.loaded*100/e.total);bar.style.width=p+'%';show('muted','正在上传 '+p+'%（照片较大时请耐心等待，不要关掉本页；网络慢时可能要几分钟，只要百分比在走就不用管）');}};
+    xhr.upload.onload=function(){watch(CONFIRM_MS);bar.style.width='100%';show('muted','已经传完，正在等服务器确认…');};
+    xhr.onload=function(){finishUpload();var body=null;try{body=JSON.parse(xhr.responseText);}catch(e){}
+      if(body&&body.ok){unsent=false;clearDraft();form.elements['submit_id'].value=newSubmitId();show('ok','✔ 服务器已收妥，正在打开收据…');window.location=body.receipt_url;return;}
+      if(body&&body.slider&&window.openSlider){
+        // 要先过滑块（#9）：这次没有提交，内容都还在；通过后自动重发
+        show('warn',body.problem);
+        openSlider(send,function(){show('error','已取消验证，这次没有提交。照片和填写内容都还在本页，可以再点提交。');retry.hidden=false;});
+        return;}
+      if(body&&body.content_changed){changedAfterReceived(body);return;}
+      var problem=(body&&body.problem)||'服务器暂时没有响应（'+xhr.status+'），内容没有提交成功。';
+      if(body&&body.open_id){form.elements['open_id'].value=body.open_id;form.elements['biz_date'].value=body.biz_date;form.elements['shift_key'].value=body.shift_key;
+        var label=document.getElementById('belong-label');if(label)label.textContent='正在填写：'+body.shift_label;}
+      show('error',problem);if(!(body&&body.final))retry.hidden=false;};
+    xhr.onabort=function(){finishUpload();if(stalled){show('error','网络断了，内容没有提交成功。照片和填写内容仍在本页，换个信号好的地方再点「重试提交」。');retry.hidden=false;return;}
+      show('warn','已取消本次上传，内容没有提交。照片和填写内容仍在本页，可调整后再点「重试提交」。');retry.hidden=false;};
+    xhr.onerror=function(){finishUpload();show('error','网络中断，内容没有提交成功。照片和填写内容仍在本页，请点「重试提交」。');retry.hidden=false;};
+    xhr.send(new FormData(form));}
+  form.addEventListener('submit',function(e){e.preventDefault();if(!uploading)send();});
+  retry.addEventListener('click',function(){if(!uploading)send();});
+  if(cancelBtn)cancelBtn.addEventListener('click',function(){if(activeXhr)activeXhr.abort();});
+})();
+</script>

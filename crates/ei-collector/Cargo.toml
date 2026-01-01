@@ -1,0 +1,28 @@
+[package]
+name = "ei-collector"
+description = "设备点检采集端（外网）：扫码填表、收妥落盘、本机队列打包、配置包接收"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ei-core = { path = "../ei-core" }
+anyhow.workspace = true
+axum.workspace = true
+tokio.workspace = true
+minijinja.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

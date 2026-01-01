@@ -1,0 +1,31 @@
+{# 保养与精度检测计划·上次精度检测时间（工单 #38）：精度检测间隔判定的起点。项目方 2026-12-14 定「给个批量导入的地方」：
+   下载填报表（列出范围内在用设备与现有值）→ 填日期 → 原样导入。整表校验，任何一行不对整表不写、逐行给原因。
+   事业部设备员只看、只能导入本事业部的设备。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>上次精度检测时间</h2>
+<p><a href="/maintenance-plans">月计划表</a>　<a href="/maintenance-plans/precision">年度精度检测计划</a></p>
+<p>在用设备 {{ rows|length }} 台，已有上次检测时间 <b>{{ filled }}</b> 台{% if missing %}，<span class="orange">还缺 {{ missing }} 台</span>（这些设备排精度检测时判断不了间隔）{% endif %}。</p>
+</div>
+
+{% if errors %}
+<div class="card"><h3>导入没有通过的行</h3>
+<table style="width:auto"><tr><th>行号</th><th>设备编号</th><th>原因</th></tr>
+{% for e in errors %}<tr><td>{{ e.line }}</td><td>{{ e.code }}</td><td class="red">{{ e.reason }}</td></tr>{% endfor %}</table></div>
+{% endif %}
+
+{% if can.report_maintenance_plans %}
+<div class="card"><h3>批量导入</h3>
+<p class="muted">先<a href="/maintenance-plans/last-tests.xlsx">下载填报表</a>（列出你管的在用设备和现有值），在「{{ date_header }}」列填日期（如 2026-03-15，也认 2026/3/15、Excel 日期格式），
+「备注」可空，填好后原样上传。表头要有「设备编号」和日期列（列名用「{{ date_headers }}」之一）。日期不能晚于今天；同一编号只能出现一次；
+任何一行不对整表都不写入，按行号改好后重新导入。与现有值相同的行不改。一次最多 {{ max_rows }} 行。</p>
+<form method="post" action="/maintenance-plans/last-tests/import" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="file" name="file" accept=".xlsx" required> <button>导入</button></form></div>
+{% endif %}
+
+<div class="card"><h3>现有值</h3>
+<table><tr><th>事业部</th><th>设备编号</th><th>设备名称</th><th>上次精度检测日期</th><th>备注</th><th>导入人</th></tr>
+{% for r in rows %}<tr><td>{{ r.division }}</td><td>{{ r.code }}</td><td>{{ r.name }}</td>
+<td>{% if r.last_date %}{{ r.last_date }}{% else %}<span class="orange">未导入</span>{% endif %}</td><td>{{ r.note }}</td>
+<td>{% if r.updated_by %}{{ r.updated_by }}<br><span class="muted">{{ r.updated_at }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有在用设备。</td></tr>{% endfor %}</table></div>
+{% endblock %}

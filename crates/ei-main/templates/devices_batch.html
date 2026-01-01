@@ -1,0 +1,24 @@
+{# 批量设应检班次与批量归属班组（业务规格 第 9 条）：选范围（勾选设备/事业部/类别/模板/班组）→ 选班次模式与生效日，或选班组。
+   应检班次只对生效日（含）之后生效、不追溯改写已生成的漏检统计；逐台精细化修改在设备详情页。只会选到当前账号可见的设备。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>批量设应检班次 / 归属班组</h2>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>范围 <select name="dimension">{% for k in dimensions %}<option value="{{ k.key }}">{{ k.name }}</option>{% endfor %}</select>
+取值 <select name="dimension_value"><option value="">（勾选设备时不用选）</option>
+<optgroup label="事业部">{% for d in divisions %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</optgroup>
+<optgroup label="设备类别">{% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</optgroup>
+<optgroup label="模板">{% for t in templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</optgroup>
+<optgroup label="班组">{% for t in teams %}<option value="{{ t.division }}|{{ t.team }}">{{ t.division }}/{{ t.team }}</option>{% endfor %}</optgroup></select></p>
+<table><tr><th>勾选</th><th>编号</th><th>名称</th><th>事业部</th><th>班组</th><th>类别</th><th>今日应检班次</th></tr>
+{% for r in rows %}<tr><td><input type="checkbox" name="device_ids" value="{{ r.device.id }}"></td><td><a href="/devices/{{ r.device.id }}">{{ r.device.code }}</a></td><td>{{ r.device.name }}</td>
+<td>{{ r.device.division }}</td><td>{{ r.device.team }}</td><td>{{ r.device.category }}</td><td>{{ r.plan }}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">没有设备。</td></tr>{% endfor %}</table>
+{% if can.set_shift_plan %}<h3>批量设应检班次</h3>
+<p>应检班次 {% for s in shift_options %}<label><input type="checkbox" name="shift_plan" value="{{ s.key }}"{% if s.checked %} checked{% endif %}> {{ s.name }}（{{ s.span }}）</label> {% endfor %}
+生效日 <input type="date" name="effective_date" value="{{ today }}"> 说明 <input name="note" size="20"></p>
+<button formaction="/devices/batch-shift-plan">批量设应检班次</button>{% endif %}
+{% if can.manage_teams %}<h3>批量归属班组</h3>
+<p>班组 <input name="team" placeholder="留空 = 取消归属"> <span class="muted">班组须先在「班组」页于所属事业部下建好</span></p>
+<button formaction="/devices/batch-team">批量归属班组</button>{% endif %}
+</form></div>
+{% endblock %}

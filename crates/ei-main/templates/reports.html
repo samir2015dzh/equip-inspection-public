@@ -1,0 +1,27 @@
+{# 日/周/月报（业务规格 第 7、10 条）：各事业部按时率、逾期数、漏检数。按时率 = 按时 ÷（按时 + 逾期 + 漏检），只算已有结论的应检班次；
+   提前填写计入按时另单列（Q7）；事后补报免检与当班申报免检分开计数（#4 第 3 条）。周报按自然周（周一至周日），月报按点检月（上月 21 日至本月 20 日）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>{{ title }}</h2>
+{% if retention_notice %}<p class="flash warn">{{ retention_notice }}</p>{% endif %}
+<form method="get" action="/reports"><select name="mode"><option value="day"{% if mode == 'day' %} selected{% endif %}>日报</option>
+<option value="week"{% if mode == 'week' %} selected{% endif %}>周报（自然周）</option><option value="month"{% if mode == 'month' %} selected{% endif %}>月报（点检月）</option></select>
+含日期 <input type="date" name="date" value="{{ date }}"> <button class="secondary">查看</button></form>
+<p class="muted">按时率 = 按时 ÷（按时 + 逾期 + 漏检），只算已出结论的应检班次。「摆渡失败待核」单列展示，不混入漏检。</p>
+<table><tr><th>事业部</th><th>按时率</th><th>按时</th><th>其中提前填写</th><th>逾期补填</th><th>漏检</th><th>摆渡失败待核</th><th>免检（申报）</th><th>免检（事后补报）</th><th>免检（设备状态）</th></tr>
+{% for r in divisions + [overall] %}<tr><td>{{ r.name }}</td><td><b>{{ r.rate }}</b></td><td>{{ r.t.on_time }}</td><td>{{ r.t.early }}</td><td class="orange">{{ r.t.late }}</td><td class="red">{{ r.t.missing }}</td><td class="orange">{{ r.t.ferry_failed }}</td>
+<td>{{ r.t.exempt_declared }}</td><td class="orange">{{ r.t.exempt_backfilled }}</td><td>{{ r.t.exempt_device_status }}</td></tr>{% endfor %}</table></div>
+{% if teams %}<div class="card"><h3>按班组</h3><table><tr><th>班组</th><th>按时率</th><th>按时</th><th>逾期</th><th>漏检</th><th>摆渡失败待核</th></tr>
+{% for r in teams %}<tr><td>{{ r.name }}</td><td>{{ r.rate }}</td><td>{{ r.t.on_time }}</td><td>{{ r.t.late }}</td><td>{{ r.t.missing }}</td><td class="orange">{{ r.t.ferry_failed }}</td></tr>{% endfor %}</table></div>{% endif %}
+<div class="card"><h3>有逾期 / 漏检 / 摆渡失败待核 / 事后补报的设备</h3>
+<table><tr><th>设备</th><th>逾期</th><th>漏检</th><th>摆渡失败待核</th><th>事后补报</th><th>明细</th></tr>
+{% for d in problem_devices %}<tr><td>{{ d.code }} {{ d.name }}</td><td>{{ d.t.late }}</td><td>{{ d.t.missing }}</td><td class="orange">{{ d.t.ferry_failed }}</td><td>{{ d.t.exempt_backfilled }}</td>
+<td>{% for x in d.t.details %}{{ x.biz_date }} {{ x.shift_name }} {{ x.state_label }}<br>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">本期没有。</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>没填工时的班次</h3>
+<p>交了点检、但运行和维修时间都没填的班次：<a href="/reports/missing-hours">查看清单，催补</a></p></div>
+<div class="card"><h3>年度点检汇总表</h3>
+<form method="get" action="/reports/year.xlsx"><input name="year" size="6" value="{{ year }}"> 年 <button class="secondary">导出 Excel</button>
+{% if can.manage_shift_hours %}　<a href="/reports/shift-hours">设置每班工作时间</a>{% endif %}</form>
+<p class="muted">各事业部逐台逐月的运行、维修、停机时间，以及完好率、利用率汇总。停运时间 = 当月应检班次数 × 每班工作时间 − 工时未填 − 运行时间 − 维修时间；交了点检没填工时的班次单列「工时未填」，不算停运，漏检的班次算停运；
+运行、维修时间来自每日点检，点检表模板里要有名为「运行时间」「维修时间」、填数值的点检项。在后台生成，做完到任务页下载。</p></div>
+{% endblock %}

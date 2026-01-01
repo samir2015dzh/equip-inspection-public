@@ -1,0 +1,26 @@
+{# 后台队列与照片存储状态（工单 #2）：队列深度、最老一条等待、失败列表与重试；照片分区占用、磁盘水位、轮换记录。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>后台队列</h3>
+<p>待处理 <b>{{ stats.counts.pending }}</b>｜处理中 {{ stats.counts.running }}｜失败待重试
+<b class="{{ 'red' if stats.counts.failed else '' }}">{{ stats.counts.failed }}</b>｜近 7 天已完成 {{ stats.counts.done }}</p>
+<p>最老一条等待：{% if stats.waiting %}<b class="{{ 'red' if stats.oldest_wait_seconds > backlog_seconds else '' }}">{{ '%.0f'|format(stats.oldest_wait_seconds) }} 秒</b>
+（登记于 {{ stats.oldest_enqueued_at[:19] }} UTC）{% else %}无积压{% endif %}</p>
+{% if stats.by_kind %}<p class="muted">待处理按种类：{% for kind, n in stats.by_kind.items() %}{{ {'import_package':'摆渡包导入','process_photo':'照片处理','publish_config':'配置重发'}.get(kind, kind) }} {{ n }}{% if not loop.last %}，{% endif %}{% endfor %}</p>{% endif %}
+<p class="muted">处理顺序：摆渡包导入优先，照片处理（压缩副本、指纹、EXIF、查重）垫后；照片处理完成前，记录的证据等级显示「校验中」。</p>
+{% if stats.failed %}<h4>失败任务</h4>
+<p class="muted">连续失败 5 次的任务停在这里，数据与文件都还在，排除原因（如磁盘满）后点「重试」即可。</p>
+<table><tr><th>编号</th><th>种类</th><th>对象</th><th>尝试</th><th>最近失败原因</th><th></th></tr>
+{% for t in stats.failed %}<tr><td>{{ t.id }}</td><td>{{ t.kind }}</td><td>{{ t.subject }}</td><td>{{ t.attempts }} 次</td><td>{{ t.last_error }}</td>
+<td>{% if can('retry_tasks') %}<form method="post" action="{{ url_for('monitoring.queue_retry', task_id=t.id) }}" class="inline">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>重试</button></form>{% endif %}</td></tr>{% endfor %}</table>{% endif %}
+</div>
+<div class="card"><h3>照片存储</h3>
+<p>磁盘使用 <b class="{{ 'red' if disk.alert else '' }}">{{ disk.percent }}%</b>（剩余 {{ disk.free_gb }} GB / 共 {{ disk.total_gb }} GB，告警阈值 {{ disk.threshold }}%）
+{% if disk.alert %}<span class="red">已超过告警阈值，请尽快扩容或清理</span>{% endif %}</p>
+<p class="muted">保留口径：原图保留 {{ original_months }} 个月后按分区自动清理；压缩副本保留 {{ work_years }} 年；照片指纹单独建库长期保存（当前 {{ fingerprints }} 条），不随照片清理。分区按点检月，如 2026-12 指 2026-11-21 ~ 2026-12-20。</p>
+<table><tr><th>分区</th><th>照片数</th><th>原图</th><th>压缩副本</th><th>原图已清理</th><th>待处理</th></tr>
+{% for p in partitions %}<tr><td>{{ p.partition }}</td><td>{{ p.photos }}</td><td>{{ '%.1f'|format((p.original_bytes or 0) / 1048576) }} MB</td>
+<td>{{ '%.1f'|format((p.work_bytes or 0) / 1048576) }} MB</td><td>{{ p.originals_purged }}</td><td>{{ p.unprocessed }}</td></tr>
+{% else %}<tr><td colspan="6">暂无照片</td></tr>{% endfor %}</table>
+{% if rotations %}<h4>最近的到期清理</h4><table>{% for r in rotations %}<tr><td>{{ r.ts }}</td><td>{{ r.detail }}</td></tr>{% endfor %}</table>{% endif %}
+</div>{% endblock %}

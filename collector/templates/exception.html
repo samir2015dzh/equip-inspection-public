@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}{% include "device_bar.html" %}
+<form method="post"><input type="hidden" name="biz_date" value="{{ biz_date }}"><input type="hidden" name="shift_key" value="{{ shift_key }}">
+<div class="card"><h2>本班免检申报</h2><p class="muted">{{ device.name }}（{{ device.code }}）｜{{ biz_date }} {{ shift_label }}</p>
+{% if problem %}<div class="error">{{ problem }}</div>{% endif %}
+<label class="title">免检原因</label><select name="reason">{% for r in reasons %}<option {% if form.get('reason')==r %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+<input type="text" name="detail" placeholder="补充说明（选「其他」时必填）" value="{{ form.get('detail', '') }}">
+<label class="title">申报人</label><input type="text" id="signer" name="declarer" required value="{{ form.get('declarer', '') }}">
+<p class="muted">有例外申报的班次不算漏检；设备员会事后抽查。</p>
+<p><button type="submit">提交申报</button></p><p><a href="/f/{{ device.qr_token }}">返回点检表</a></p></div></form>{% endblock %}

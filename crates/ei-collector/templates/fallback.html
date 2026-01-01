@@ -1,0 +1,19 @@
+{# 设备兜底态（#12 第 8 条，沿用 Python 版 device_fallback.html）：扫码后不进常规填表页的两种情况，都要当场说清楚、给出下一步：
+   - kind=no_template：设备还没绑点检模板——明确提示「尚未配置点检模板，请联系事业部设备员」，不出空表（提交同样回 409）；
+   - kind=exempt：闲置/封存/停运（业务规格 第 8 条①期间免检）——展示当前状态与起止期，不给常规填表（常规提交回 409）；
+     提供「临时试车点检」入口（?trial=1）：试车时照常填表，提交后主系统标黄并通知设备员确认是否恢复在用。 #}
+{% extends "base.html" %}{% block body %}
+{% include "device_bar.html" %}
+{% if kind == 'no_template' %}<div class="card"><h2>尚未配置点检模板</h2>
+<div class="warn">这台设备（{{ device.code }} {{ device.name }}）<b>尚未配置点检模板</b>，现在没有可填的点检项。<br>请联系<b>{{ device.division or '本事业部' }}设备员</b>在主系统里给它绑定点检模板；配好后重扫这个码即可填写。</div>
+<p class="muted">如果本班设备没开机或在维修，可以先做<a href="/f/{{ token }}/exception">本班免检申报</a>。</p></div>
+{% else %}<div class="card"><h2>本设备当前「{{ state.status }}」，期间免检</h2>
+<div class="warn" style="font-size:1.0625rem">状态：<b>{{ state.status }}</b><br>起止期：{{ state.status_since or '—' }} 起，{% if state.status_until %}至 <b>{{ state.status_until }}</b>{% else %}<b>长期</b>（设备员改回「在用」才恢复点检）{% endif %}</div>
+<p>这段时间<b>不需要常规点检</b>，也不会算漏检。</p>
+<p>如果设备<b>正在试车</b>、需要留点检记录，点下面的按钮：</p>
+<a class="btn" href="/f/{{ token }}?trial=1">临时试车点检</a>
+<p class="muted">试车点检提交后会<b>标黄</b>，并通知设备员确认是否恢复在用；不会改变设备状态。设备其实已经恢复正常使用的，请告诉本事业部设备员改回「在用」。</p>
+{% if state.open_items %}<div class="error"><b>⚠ 未关闭的异常项</b>（主系统记录，接班请留意）：{% for e in state.open_items %}<br>「{{ e.item_name }}」：{{ e.opened_text }} 起，已持续 <b>{{ e.duration_text }}</b>{% endfor %}</div>{% endif %}
+<p class="muted"><a href="/f/{{ token }}/history">本班已填内容与本机状态</a></p></div>{% endif %}
+{% include "guides.html" %}
+{% endblock %}

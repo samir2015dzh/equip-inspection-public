@@ -1,0 +1,61 @@
+{# 主系统管理端页面框架（内网）：顶部导航按权限显示；摆渡链路中断红条所有账号都看得到（#8 第 4 条）；
+   动作结果（flash）在动作发生的页面顶部当场呈现（需求文档常驻规则·易用性）。信息架构与文案沿用 Python 版。 #}
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}设备点检主系统{% endblock %}（原型）</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#f4f6f8;color:#222}
+.top{background:#14406b;color:#fff;padding:10px 16px}
+.top a{color:#cfe3ff;margin-right:12px;text-decoration:none;white-space:nowrap}
+.wrap{max-width:1180px;margin:0 auto;padding:16px}
+.card{background:#fff;border-radius:10px;padding:16px;margin-bottom:14px;box-shadow:0 1px 3px #ccc}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:5px 7px;font-size:14px;text-align:left;vertical-align:top}
+th{background:#eef3f8}.red{color:#c62828;font-weight:bold}.orange{color:#e65100}.green{color:#2e7d32}.grey{color:#888}
+input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:6px}
+button{padding:7px 13px;background:#1565c0;color:#fff;border:0;border-radius:7px;cursor:pointer}
+button.secondary{background:#607d8b}button.danger{background:#c62828}
+.flash{padding:10px 12px;border-radius:8px;margin-bottom:12px}
+.flash.ok{background:#e6f4ea;border:1px solid #a5d6a7}.flash.error{background:#fdecea;border:1px solid #ef9a9a}.flash.warn{background:#fff8e1;border:1px solid #ffe082}
+.muted{color:#777;font-size:13px}.tag{display:inline-block;padding:1px 7px;border-radius:9px;background:#eee;font-size:12px}
+span.tag.trial{background:#fff176;color:#5d4037;font-weight:bold}
+td.cell-red{background:#fdecea}td.cell-yellow{background:#fff8e1}td.cell-grey{background:#e0e0e0;color:#888}
+.inline{display:inline}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.linkbar{padding:9px 16px;font-weight:bold}.linkbar.down{background:#c62828;color:#fff}.linkbar.skew{background:#e65100;color:#fff}.linkbar a{color:#fff}
+</style></head><body>
+<div class="top"><b>设备点检主系统（内网·原型）</b>　{{ account.display_name or account.username }}（{{ account.role }}·{{ scope_text }}）<br>
+<a href="/">完成情况</a>
+<a href="/reports">日/周/月报</a>
+<a href="/matrix">点检月矩阵</a>
+<a href="/report-jobs">报表任务</a>
+<a href="/flags">标红待复核</a>
+<a href="/events">异常事件</a>
+<a href="/records">点检记录</a>
+<a href="/missing">漏检与免检</a>
+<a href="/notifications">通知</a>
+<a href="/devices">设备名单</a>
+<a href="/teams">班组</a>
+<a href="/templates">点检模板</a>
+<a href="/maintenance-plans">保养与精度计划</a>
+{% if can.declare_shift_exceptions %}<a href="/exemption-batches">批量免检</a>{% endif %}
+{% if can.monthly_package %}<a href="/monthly">点检月汇总包</a>{% endif %}
+{% if can.pilot_reconcile %}<a href="/pilot">试点对账</a>{% endif %}
+{% if can.view_audit %}<a href="/audit">操作留痕</a>{% endif %}
+{% if can.view_upload_stats %}<a href="/upload-stats">上传耗时</a>{% endif %}
+{% if can.maintain_fault_tags or can.switch_collector_modules %}<a href="/collector-settings">采集端设置</a>{% endif %}
+{% if can.manage_qr_codes %}<a href="/labels">标签打印</a>{% endif %}
+{% if can.view_ferry_log %}<a href="/imports">摆渡导入</a>{% endif %}
+{% if can.handle_held_records or held_pending %}<a href="/held">拦截待处理{% if held_pending %} <span class="tag" style="background:#c62828;color:#fff">{{ held_pending }}</span>{% endif %}</a>{% endif %}
+{% if can.view_queue %}<a href="/queue">队列</a> <a href="/db-health">数据库健康</a> <a href="/retention">到期清理</a>{% endif %}
+{% if can.manage_identities %}<a href="/identities">身份映射</a>{% endif %}
+{% if can.manage_api_tokens %}<a href="/api-tokens">API 令牌</a>{% endif %}
+{% if can.manage_backup %}<a href="/backup">备份与恢复</a>{% endif %}
+<a href="{{ logout_url }}">退出</a></div>
+{% if link and link.state == 'down' %}<div class="linkbar down">{{ link.text }}{% if can.view_ferry_log %} <a href="/imports">查看摆渡状态</a>{% endif %}</div>{% endif %}
+{% if link and link.skew_alarm %}<div class="linkbar skew">{{ link.skew_alarm }}</div>{% endif %}
+{% if link and link.web_alarm %}<div class="linkbar down">{{ link.web_alarm }}</div>{% endif %}
+{% if link and can.view_ferry_log %}{% for text in link.collector_alarms %}<div class="linkbar skew">{{ text }}</div>{% endfor %}{% endif %}
+{% for text in background_alarms %}<div class="linkbar down">{{ text }}。<a href="/queue">去队列页</a></div>{% endfor %}
+<div class="wrap">
+{% if flash %}<div class="flash {{ flash.kind }}">{{ flash.text }}</div>{% endif %}
+{% block body %}{% endblock %}
+</div></body></html>

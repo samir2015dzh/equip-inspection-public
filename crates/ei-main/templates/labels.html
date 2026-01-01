@@ -1,0 +1,21 @@
+{# 二维码标签打印（#6 第 2 条）：选范围 → 预览分组 → 按纸张版式下载 PDF 打印。单台补打（设备详情页跳来）与按事业部/班组批量打印共用本页。
+   防贴错：按事业部/班组分组分页，A4 每组前一页张贴核对单、热敏纸每组前一张分隔签；标签大字号编号、四周裁剪线；A4 可跳格起打。
+   权限：设备员只能打本事业部的（越权 404），设备部门与管理员打全部。打印动作记操作留痕。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>二维码标签打印</h2>
+{% if single %}<p>单台补打：{% for g in groups %}{% for c in g.codes %}<b>{{ c }}</b>{% endfor %}{% endfor %}　<a href="/labels">改为按事业部/班组批量打印</a></p>
+{% else %}<form method="get" action="/labels">事业部 <select name="division"><option value="">（范围内全部）</option>{% for d in divisions %}<option{% if d == selected_division %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+班组 <select name="team"><option value="">（全部班组）</option>{% for t in teams %}<option value="{{ t.team or no_team }}"{% if (t.team or no_team) == selected_team %} selected{% endif %}>{{ t.division }} / {{ t.team or no_team }}</option>{% endfor %}</select>
+<button class="secondary">预览</button></form>{% endif %}
+{% if problem %}<p class="red">{{ problem }}</p>{% else %}
+<p>共 <b>{{ count }}</b> 张，分 {{ groups|length }} 组（按事业部 → 班组分组，每组从新的一页开始，发给班组长按组核对张贴）：</p>
+<table><tr><th>事业部</th><th>班组</th><th>张数</th><th>设备</th></tr>
+{% for g in groups %}<tr><td>{{ g.division }}</td><td>{{ g.team }}</td><td>{{ g.codes|length }}</td><td class="muted">{{ g.codes|join('、') }}</td></tr>{% endfor %}</table>
+<form method="get" action="/labels.pdf" style="margin-top:12px">
+{% if single %}<input type="hidden" name="device_id" value="{{ single }}">{% else %}<input type="hidden" name="division" value="{{ selected_division }}"><input type="hidden" name="team" value="{{ selected_team }}">{% endif %}
+<p>纸张版式 {% for l in layouts %}<label><input type="radio" name="layout" value="{{ l.key }}"{% if l.key == default_layout %} checked{% endif %}> {{ l.name }}</label>　{% endfor %}</p>
+<p>A4 网格纸从第 <input type="number" name="start_cell" value="1" min="1" max="21" style="width:60px"> 格开始打 <span class="muted">（用掉一半的不干胶纸接着用；热敏纸忽略）</span>
+　<label><input type="checkbox" name="no_checklist" value="1"> 不要张贴核对单</label></p>
+<button>下载标签 PDF</button> <span class="muted">A4 每组前附「张贴核对单」（贴完逐行打勾）；热敏纸每组前打一张分隔签。二维码内容是采集端填表地址 {{ collector_url }}/f/…（只含随机令牌）。</span></form>{% endif %}
+<p class="muted">标签未经实机试打验证：演示/试点前须用真实网格纸试打、几款常见手机实扫确认（二维码静区与排版经验值见 labels.rs 注释）。</p></div>
+{% endblock %}

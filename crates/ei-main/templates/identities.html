@@ -1,0 +1,19 @@
+{# 身份映射（#3）：认证归 Authelia、授权归本应用。映射每请求实时查库，改了立即生效；
+   已认证但没有映射（或已停用）的账号只得到无权限页。事业部设备员可兼管多个事业部。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>身份映射</h2>
+<p class="muted">用户名 = Authelia 登录名。管理员：模板、设备名单、映射；设备部门：看全部、统计导出、复核；事业部设备员：只看/管本事业部（可兼管多个）。</p>
+<table><tr><th>用户名</th><th>显示名</th><th>角色</th><th>事业部</th><th>状态</th><th>备注</th><th>最近修改</th><th></th></tr>
+{% for r in rows %}<tr><td>{{ r.account.username }}</td><td>{{ r.account.display_name }}</td><td>{{ r.account.role }}</td>
+<td>{{ r.account.divisions|join('、') }}</td><td>{% if r.active %}<span class="green">启用</span>{% else %}<span class="grey">停用</span>{% endif %}</td>
+<td>{{ r.note }}</td><td class="muted">{{ r.updated_by }} {{ r.updated_at|t }}</td>
+<td>{% if r.active and r.account.username != account.username %}<form method="post" action="/identities/disable" class="inline">
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="username" value="{{ r.account.username }}">
+<button class="secondary">停用</button></form>{% endif %}</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>新建 / 修改映射</h3>
+<form method="post" action="/identities/save"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>用户名 <input name="username" required>　显示名 <input name="display_name">　角色 <select name="role">{% for role in roles %}<option>{{ role }}</option>{% endfor %}</select></p>
+<p>事业部（设备员必填，兼管多个用逗号或顿号分隔）<input name="divisions" size="40"></p>
+<p>备注 <input name="note" size="40">　<label><input type="checkbox" name="active" value="1" checked> 启用</label></p>
+<button>保存（立即生效）</button></form></div>
+{% endblock %}

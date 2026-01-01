@@ -1,0 +1,65 @@
+{# 批量免检与班次例外后台入口（#11 第 4 条、业务规格 第 8 条②与第 10 条「全厂性停工走例外批量申报」、#4 第 3 条事后补报）。
+   与设备详情页的逐条申报并存（#11 裁定⑤）。事业部设备员只能选本事业部范围；已结束的班次只能走「事后补报」（单独标注、分开计数）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card" id="batch"><h2>批量免检申报</h2>
+<p class="muted">按全厂（账号范围）/事业部/班组/多选设备 + 起止班次一键生成免检（如春节等全厂停工），一次最多 {{ batch_max_days }} 天；
+先核对台数、确认后才生效。只能选尚未结束的班次，已有例外的班次不重复生成。每条免检记批次号，产线提前复工时在下方按批次或按设备提前终止。</p>
+{% if can.declare_shift_exceptions %}
+{% if draft and draft.confirm %}{# #63①：确认框——把将免检的台数与班次数摆出来，点了才生效 #}
+<div class="warn" id="batch-confirm"><p><b>将免检 {{ draft.confirm.devices }} 台设备 × {{ draft.confirm.shifts }} 个班次，共 {{ draft.confirm.total }} 条</b>（已有例外的不重复生成）</p>
+<p>范围：{{ draft.confirm.scope_text }}<br>时段：{{ draft.confirm.first }} ~ {{ draft.confirm.last }}<br>原因：{{ draft.confirm.reason }}</p>
+<form method="post" action="/exemption-batches" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="confirmed" value="{{ draft.confirm.token }}">
+{% for key in ["scope_kind", "scope_value", "first_date", "first_shift", "last_date", "last_shift", "reason", "detail"] %}<input type="hidden" name="{{ key }}" value="{{ draft[key] }}">{% endfor %}
+{% for id in draft.device_ids %}<input type="hidden" name="device_ids" value="{{ id }}">{% endfor %}
+<button>确认免检</button></form> <a href="/exemption-batches">取消</a>；要改范围或时段，在下面改好再点「下一步」。</div>{% endif %}
+<form method="post" action="/exemption-batches"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>范围 <select name="scope_kind">{% for k in scope_kinds %}<option value="{{ k.key }}"{% if draft and draft.scope_kind == k.key %} selected{% endif %}>{{ k.name }}</option>{% endfor %}</select>
+事业部 / 班组 <select name="scope_value"><option value="">（全厂或多选设备时不用选）</option>
+<optgroup label="事业部">{% for d in divisions %}<option value="{{ d }}"{% if draft and draft.scope_value == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</optgroup>
+<optgroup label="班组">{% for t in teams %}{% set team_value = t.division ~ "|" ~ t.team %}<option value="{{ team_value }}"{% if draft and draft.scope_value == team_value %} selected{% endif %}>{{ t.division }}/{{ t.team }}</option>{% endfor %}</optgroup></select></p>
+<p>多选设备（只在范围选「多选设备」时勾）：{% for d in devices %}<label><input type="checkbox" name="device_ids" value="{{ d.id }}"{% if draft and d.id in draft.device_ids %} checked{% endif %}> {{ d.code }}</label> {% endfor %}</p>
+<p>起 <input type="date" name="first_date" value="{{ draft.first_date if draft else tomorrow }}"> <select name="first_shift">{% for s in shifts %}<option value="{{ s.key }}"{% if draft and draft.first_shift == s.key %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select>
+止 <input type="date" name="last_date" value="{{ draft.last_date if draft else tomorrow }}"> <select name="last_shift">{% for s in shifts %}<option value="{{ s.key }}"{% if draft %}{% if draft.last_shift == s.key %} selected{% endif %}{% elif loop.last %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></p>
+<p>原因 <select name="reason">{% for r in reasons %}<option{% if draft and draft.reason == r %} selected{% endif %}>{{ r }}</option>{% endfor %}</select> 说明 <input name="detail" size="30" placeholder="选「其他」时必填" value="{{ draft.detail if draft else '' }}"></p>
+<button>下一步：核对台数</button></form>{% else %}<p class="muted">设备员与设备部门可申报。</p>{% endif %}
+<h3>批次概览</h3>
+<table><tr><th>批次</th><th>范围</th><th>时段</th><th>原因</th><th>有效 / 已撤销</th><th>申报</th><th>提前终止记录</th>{% if can.declare_shift_exceptions %}<th>提前终止</th>{% endif %}</tr>
+{% for b in batches %}<tr><td>批次 {{ b.id }}</td><td>{{ b.scope_name }}<br><span class="muted">{{ b.scope_text }}</span></td><td>{{ b.first_label }} ~ {{ b.last_label }}</td><td>{{ b.reason }}</td>
+<td>{{ b.active }} / {{ b.revoked }}</td><td>{{ b.created_by }}<br><span class="muted">{{ b.created_at|t }}</span></td>
+<td>{% for t in b.terminations %}{{ t.device_code or "整批" }} 自 {{ t.from_label }} 起撤销 {{ t.revoked_count }} 条（{{ t.note }}，{{ t.terminated_by }} {{ t.terminated_at|t }}）<br>{% endfor %}</td>
+{% if can.declare_shift_exceptions %}<td>{% if b.active > 0 %}<form method="post" action="/exemption-batches/{{ b.id }}/terminate"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<select name="device_id"><option value="">整批</option>{% for d in b.devices %}<option value="{{ d.id }}">{{ d.code }}</option>{% endfor %}</select>
+自 <input type="date" name="from_date" value="{{ tomorrow }}"> <select name="from_shift">{% for s in shifts %}<option value="{{ s.key }}">{{ s.name }}</option>{% endfor %}</select> 起恢复应检<br>
+原因 <input name="note" size="14" placeholder="如：产线提前复工"> <button class="secondary">提前终止</button></form>{% else %}<span class="muted">已全部终止或已过</span>{% endif %}</td>{% endif %}</tr>
+{% else %}<tr><td colspan="8" class="muted">还没有批量免检批次。</td></tr>{% endfor %}</table></div>
+
+<div class="card" id="declare"><h2>后台申报班次例外（多台 × 多天 × 多个班次）</h2>
+<p class="muted">一次最多 {{ max_days }} 天；只能申报尚未结束的班次。单台单班也可在设备详情页逐条申报。</p>
+{% if can.declare_shift_exceptions %}<form method="post" action="/exemption-batches/declare"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p><label><input type="checkbox" name="all_devices" value="1"> 账号范围内全部在用设备</label>，或勾选：{% for d in devices %}<label><input type="checkbox" name="device_ids" value="{{ d.id }}"> {{ d.code }}</label> {% endfor %}</p>
+<p>日期 <input type="date" name="first_day" value="{{ today }}"> ~ <input type="date" name="last_day" value="{{ today }}">
+班次 {% for s in shifts %}<label><input type="checkbox" name="shifts" value="{{ s.key }}"> {{ s.name }}</label> {% endfor %}</p>
+<p>原因 <select name="reason">{% for r in reasons %}<option>{{ r }}</option>{% endfor %}</select> 说明 <input name="detail" size="30" placeholder="选「其他」时必填"></p>
+<button>申报</button></form>{% endif %}</div>
+
+<div class="card" id="backfill"><h2>事后补报（已结束的班次）</h2>
+<p class="muted">一台设备 × 一天 × 选中的已结束班次，逐个补报；任一个不能补报整批不生效。补报单独标注「事后补报」、与当班申报分开计数；
+原漏检结论不删、改记留痕。补报截止为该点检月封账前（下一点检月 21 日 06:00），超期锁死。单台设备一个点检月内补报达到 {{ threshold }} 次通知设备管理部门复核。</p>
+{% if can.declare_shift_exceptions %}<form method="post" action="/exemption-batches/backfill"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>设备 <select name="device_id">{% for d in devices %}<option value="{{ d.id }}">{{ d.code }} {{ d.name }}</option>{% endfor %}</select>
+日期 <input type="date" name="biz_date" value="{{ yesterday }}">
+班次 {% for s in shifts %}<label><input type="checkbox" name="shifts" value="{{ s.key }}"> {{ s.name }}</label> {% endfor %}</p>
+<p>事由 <select name="reason">{% for r in reasons %}<option>{{ r }}</option>{% endfor %}</select> 说明 <input name="detail" size="30" placeholder="选「其他」时必填"></p>
+<button>事后补报</button></form>{% endif %}
+<h3>本点检月（{{ month_label }}）事后补报次数</h3>
+<div class="grid2"><table><tr><th>设备</th><th>次数</th></tr>
+{% for r in backfill_by_device %}<tr><td><a href="/devices/{{ r.device.id }}">{{ r.device.code }}</a> {{ r.device.name }}</td><td{% if r.count >= threshold %} class="red"{% endif %}>{{ r.count }}</td></tr>
+{% else %}<tr><td colspan="2" class="muted">本点检月没有事后补报。</td></tr>{% endfor %}</table>
+<table><tr><th>事业部 / 班组</th><th>次数</th></tr>
+{% for g in backfill_by_group %}<tr><td>{{ g.division }}{% if g.team %} / {{ g.team }}{% endif %}</td><td>{{ g.count }}</td></tr>
+{% else %}<tr><td colspan="2" class="muted">—</td></tr>{% endfor %}</table></div>
+<h3>最近的事后补报</h3>
+<table><tr><th>设备</th><th>日期</th><th>班次</th><th>事由</th><th>申报人</th><th>申报时间</th></tr>
+{% for x in backfilled %}<tr><td>{{ x.code }} {{ x.name }}</td><td>{{ x.biz_date }}</td><td>{{ x.shift_name }}</td><td>{{ x.reason }}</td><td>{{ x.declarer }}</td><td class="orange">{{ x.declared_at|t }}（事后补报）</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有事后补报。</td></tr>{% endfor %}</table></div>
+{% endblock %}

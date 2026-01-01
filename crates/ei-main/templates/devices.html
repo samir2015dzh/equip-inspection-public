@@ -1,0 +1,20 @@
+{# 设备名单（单独维护，不与既有资产台账同步）：编号、名称、事业部、班组、类别、绑定模板、应检班次、状态。
+   名单导入两步预检（#11 第 2 条）：先预检逐行列出新增/更新/无变化/错误，再确认提交；基础字段不含班组（#11 裁定①）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>设备名单</h2>
+<form method="get" action="/devices">事业部 <select name="division"><option value="">全部</option>{% for d in divisions %}<option{% if d == division_filter %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+编号/名称 <input name="q" value="{{ keyword }}"> <button class="secondary">筛选</button>
+{% if can.maintain_device_list %}　<a href="/devices/new">＋ 新增设备</a>{% endif %}{% if can.manage_qr_codes %}　<a href="/labels">打印二维码标签</a>{% endif %}
+　<a href="/devices.xlsx">导出设备名单（Excel）</a>　<a href="/devices/special-care.xlsx">导出专项维保设备明细（Excel）</a>{% if can.set_shift_plan or can.manage_teams %}　<a href="/devices/batch">批量设应检班次 / 归属班组</a>{% endif %}</form>
+<table style="margin-top:10px"><tr><th>编号</th><th>名称</th><th>事业部</th><th>班组</th><th>类别</th><th>绑定模板</th><th>今日应检班次</th><th>今日状态</th></tr>
+{% for r in rows %}<tr><td><a href="/devices/{{ r.device.id }}">{{ r.device.code }}</a></td><td>{{ r.device.name }}</td><td>{{ r.device.division }}</td><td>{{ r.device.team }}</td>
+<td>{{ r.device.category }}</td><td>{{ r.template }}</td><td>{{ r.plan }}</td><td>{% if r.status == '在用' %}{{ r.status }}{% else %}<span class="grey">{{ r.status }}（免检）</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">没有符合条件的设备。</td></tr>{% endfor %}</table></div>
+{% if retired %}<div class="card"><h3>已停用（报废）设备</h3><p class="muted">档案与历史记录保留可查；误停用由管理员在设备详情页「恢复在用」（重新发令牌）。</p>
+<table><tr><th>编号</th><th>名称</th><th>事业部</th><th>停用时刻</th></tr>
+{% for d in retired %}<tr><td><a href="/devices/{{ d.id }}">{{ d.code }}</a></td><td>{{ d.name }}</td><td>{{ d.division }}</td><td>{{ d.retired_at|t }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if can.maintain_device_list %}<div class="card"><h3>Excel 导入设备名单（两步：先预检，再确认提交）</h3>
+<p class="muted">表头：设备编号、设备名称、事业部、类别、应检班次、状态、绑定模板；可选：专项维保（是/否）、型号规格、制造国厂、制造日期、数控（是/否），表里没有的列不改（班组不随导入更新，班组归属在后台由设备员改）。</p>
+<form method="post" action="/devices/import" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="file" name="file" accept=".xlsx" required> <button>上传并预检</button></form></div>{% endif %}
+{% endblock %}
