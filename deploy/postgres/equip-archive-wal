@@ -1,0 +1,21 @@
+#!/bin/sh
+# WAL 归档（工单 #46，archive_command 调用）：equip-archive-wal <WAL 源路径 %p> <文件名 %f> <归档目录>
+# 先写同目录临时文件、落盘后改名，归档目录里只会出现完整的段文件。
+# 同名已存在：内容相同按成功（PostgreSQL 重试时可能再送一次），内容不同报错、不覆盖（防止两套库写进同一目录）。
+# 返回非 0 时 PostgreSQL 保留该段并稍后重试，pg_wal 会因此积压——运维页「WAL 归档」项会显示待归档段数与最近失败。
+set -eu
+src="$1"; name="$2"; dir="$3"
+[ -d "$dir" ] || { echo "equip-archive-wal: 归档目录 $dir 不存在" >&2; exit 1; }
+dest="$dir/$name"
+if [ -e "$dest" ]; then
+    if cmp -s "$src" "$dest"; then exit 0; fi
+    echo "equip-archive-wal: $dest 已存在且内容不同，拒绝覆盖" >&2
+    exit 1
+fi
+tmp="$dir/.$name.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+cp "$src" "$tmp"
+sync "$tmp" 2>/dev/null || sync
+mv "$tmp" "$dest"
+sync "$dir" 2>/dev/null || sync
+trap - EXIT

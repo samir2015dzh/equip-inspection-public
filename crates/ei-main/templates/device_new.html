@@ -1,0 +1,15 @@
+{# 新增设备：新设备默认三班全检（业务规格 第 9 条）；出错时已填内容原样保留，不让人重填。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>新增设备</h2>
+<form method="post" action="/devices/new"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>设备编号 <input name="code" value="{{ form.code }}" required> <span class="muted">与既有资产台账同一台设备同一个号</span></p>
+<p>名称 <input name="name" value="{{ form.name }}">　类别 <input name="category" value="{{ form.category }}"></p>
+<p>型号规格 <input name="model" value="{{ form.model }}">　制造国厂 <input name="maker" value="{{ form.maker }}">　制造日期 <input name="made_on" size="10" value="{{ form.made_on }}">
+　<label><input type="checkbox" name="special_care" value="是"{% if form.special_care %} checked{% endif %}> 专项维保</label> <label><input type="checkbox" name="cnc" value="是"{% if form.cnc %} checked{% endif %}> 数控</label></p>
+<p>事业部 {% if staff_only %}<select name="division">{% for d in divisions %}<option{% if d == form.division %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+{% else %}<input name="division" list="division-list" value="{{ form.division }}" required><datalist id="division-list">{% for d in divisions %}<option value="{{ d }}">{% endfor %}</datalist>{% endif %}
+　班组 <select name="team"><option value="">（不归属班组）</option>{% for t in teams %}<option value="{{ t.name }}"{% if t.name == form.team %} selected{% endif %}>{{ t.division }}·{{ t.name }}</option>{% endfor %}</select></p>
+<p>绑定模板 <select name="template_id"><option value="">（暂不绑定）</option>{% for t in templates %}<option value="{{ t.id }}"{% if t.id|string == form.template_id %} selected{% endif %}>{{ t.name }}</option>{% endfor %}</select></p>
+<p>应检班次 {% for s in shift_options %}<label><input type="checkbox" name="shift_plan" value="{{ s.key }}"{% if s.checked %} checked{% endif %}> {{ s.name }}（{{ s.span }}）</label> {% endfor %}</p>
+<button>新增</button>　<a href="/devices">取消</a></form></div>
+{% endblock %}

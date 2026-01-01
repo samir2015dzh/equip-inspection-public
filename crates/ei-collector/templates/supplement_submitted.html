@@ -1,0 +1,8 @@
+{# 补充上报收据页（#9 第 2 条）：本机已落库（照片已落盘）才能打开本页。顶部吸顶设备核对条（#12 第 4 条）。 #}
+{% extends "base.html" %}{% block body %}{% include "device_bar.html" %}<div class="card"><div class="ok"><h2>✔ 异常补充上报已提交</h2>
+<p>服务器已完整收到并保存本次补充上报和照片，可以离开本页。</p></div>
+<p class="belong">{{ belong_label }}</p>
+<p>{{ device.name }}（{{ device.code }}）｜上报人 {{ signer }}｜服务器收到时间 {{ received_text }}</p>
+<div class="warn">补报的异常：{% for r in results %}「{{ r.item_name }}」{{ r.note }}{% if not loop.last %}；{% endif %}{% endfor %}</div>
+<p class="muted">这条补充上报关联本班的点检记录，不改动原记录；送入内网主系统后会直接登记为异常并通知本事业部设备员。</p>
+<p><a href="/f/{{ token }}">返回点检表</a>｜<a href="/f/{{ token }}/history">本班已填内容与本机状态</a></p></div>{% endblock %}

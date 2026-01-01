@@ -1,0 +1,6 @@
+{# 已通过统一认证、但在本系统没有开通（或已停用）的用户看到的页面：不放行任何功能（工单 #3）。 #}
+{% extends "base.html" %}{% block title %}无权限{% endblock %}{% block body %}
+<div class="card" style="max-width:520px;margin:40px auto"><h3>尚未开通本系统权限</h3>
+<p>你已通过统一认证登录为 <b>{{ username }}</b>，但这个账号在设备点检主系统里{% if problem == '已停用' %}<b>已被停用</b>{% else %}<b>还没有开通</b>{% endif %}，因此不能使用任何功能。</p>
+<p>请联系管理员（信息技术部）在「身份映射」里为你开通角色和事业部。开通后刷新本页即可。</p>
+<p class="muted">操作者扫码填点检表不需要登录，不受此影响。</p></div>{% endblock %}

@@ -1,0 +1,43 @@
+[package]
+name = "ei-main"
+description = "设备点检主系统（内网）：摆渡包导入、判定引擎、异常事件、照片处理、管理端页面"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ei-core = { path = "../ei-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+postgres.workspace = true
+r2d2.workspace = true
+r2d2_postgres.workspace = true
+tokio.workspace = true
+axum.workspace = true
+minijinja.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand.workspace = true
+uuid.workspace = true
+calamine.workspace = true
+rust_xlsxwriter.workspace = true
+flate2.workspace = true
+qrcode.workspace = true
+base64.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+regex.workspace = true
+
+# 只读 API /alerts/current 的照片盘水位（#5）：取数据目录所在磁盘的总量与可用量，各平台用系统接口
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

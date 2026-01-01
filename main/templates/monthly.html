@@ -1,0 +1,15 @@
+{# 点检月汇总包：21 日 06:00 封账版 v1；封账后的期后调整出修订版 v2、v3…，各版文件都保留（工单 #4 第 5 条）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>点检月汇总包</h3>
+<p>每月 21 日 06:00 后（待导入的摆渡包都导入完时）系统自动生成上一点检月（上月 21 日–本月 20 日）的全套汇总并<b>封账</b>：月统计（各事业部/班组按时率、逾期、漏检、事后补报）+ 异常清单 + 每台设备的点检月矩阵。
+封账后原记录锁定；之后的晚到数据与期后修订单记入「期后调整说明」，系统另出修订版（v2、v3…），封账版与此前各版文件保留不改。</p>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+手动补出：点检月内任意日期 <input type="date" name="date" value="{{ today }}"> <button>生成</button>
+<span class="muted">（只用于已封账但还没出包、或有期后调整待出修订版的点检月）</span></form>
+<table style="margin-top:10px"><tr><th>点检月</th><th>最新版</th><th>各版本</th><th>期后调整</th></tr>
+{% for p in packages %}<tr><td>{{ p.month_label }}</td>
+<td><a href="{{ url_for('monitoring.monthly_download', month_label=p.month_label) }}">{{ p.filename }}</a>（v{{ p.version }}）<br><span class="muted">{{ p.generated_at[:16]|replace('T',' ') }} {{ p.generated_by }}</span>
+{% if p.stale %}<br><span class="tag orange">有期后调整，修订版生成中</span>{% endif %}</td>
+<td>{% for f in files.get(p.month_label, []) %}<a href="{{ url_for('monitoring.monthly_download', month_label=p.month_label, version=f.version) }}">v{{ f.version }}</a> {{ f.note }}<br>{% endfor %}</td>
+<td>{% for a in adjustments.get(p.month_label, []) %}{{ a.created_at[5:16]|replace('T',' ') }} {{ a.kind }}：{{ a.detail }}{% if a.package_version %}（已计入 v{{ a.package_version }}）{% endif %}<br>{% else %}—{% endfor %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">还没有汇总包</td></tr>{% endfor %}</table></div>{% endblock %}

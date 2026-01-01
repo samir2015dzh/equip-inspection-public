@@ -1,0 +1,26 @@
+[package]
+name = "ei-app"
+description = "设备点检单二进制入口 equip-inspection：按子命令以采集端/主系统/摆渡/种子等角色运行"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "equip-inspection"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rcgen.workspace = true
+ei-core = { path = "../ei-core" }
+ei-collector = { path = "../ei-collector" }
+ei-main = { path = "../ei-main" }
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

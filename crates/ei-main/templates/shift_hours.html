@@ -1,0 +1,17 @@
+{# 每班工作时间设置（工单 #61；项目方 2026-12-22 定「不要写死，给个可以设置的地方」；设备部门、管理员）。
+   停运时间 = 班次数 × 每班工作时间 − 运行时间 − 维修时间，漏检、没填工时的班次单列不计入。按点检月生效，不追溯改写以前月份。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>每班工作时间</h2>
+<p><a href="/reports">日/周/月报</a></p>
+<p class="muted">算停运时间用：停运时间 = 班次数 × 每班工作时间 − 运行时间 − 维修时间（运行、维修时间来自每日点检）；漏检、没填工时的班次单列，不算进停运。只影响生效点检月及以后，更早的月份不变。</p>
+<p>本点检月 {{ month }}（{{ month_label }}）按：早班 <b>{{ current.early }}</b>、中班 <b>{{ current.mid }}</b>、晚班 <b>{{ current.night }}</b> 小时。</p>
+<form method="post" action="/reports/shift-hours"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+自点检月 <input name="month" size="8" value="{{ month }}" placeholder="YYYY-MM" required> 起：
+早班 <input name="early" size="5" value="{{ current.early }}" required> 中班 <input name="mid" size="5" value="{{ current.mid }}" required> 晚班 <input name="night" size="5" value="{{ current.night }}" required> 小时
+<button>保存</button></form></div>
+<div class="card"><h3>设置记录</h3>
+<table style="width:auto"><tr><th>自点检月起</th><th>早班</th><th>中班</th><th>晚班</th><th>最后修改</th></tr>
+{% for r in rows %}<tr><td>{{ r.effective_month }}</td><td>{{ r.hours.early }}</td><td>{{ r.hours.mid }}</td><td>{{ r.hours.night }}</td><td class="muted">{{ r.updated_by }} {{ r.updated_at|t }}</td></tr>{% endfor %}
+<tr><td>{% if rows %}更早的月份{% else %}一直{% endif %}</td><td>{{ defaults.early }}</td><td>{{ defaults.mid }}</td><td>{{ defaults.night }}</td><td class="muted">按班次起止时刻</td></tr></table>
+<p class="muted">同一个月再存一次就是改它，原值与新值都记在「操作留痕」里。</p></div>
+{% endblock %}

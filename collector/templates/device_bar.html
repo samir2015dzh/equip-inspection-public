@@ -1,0 +1,8 @@
+{# 顶部吸顶设备核对条（工单 #12 第 4 条）：超大加粗设备编号 + 名称 + 事业部/班组，滚动不消失，
+   拍照、填写前一眼核对是不是扫错了机台。临时试车点检（第 8 条）时整条变黄并注明。
+   用法：页面开头 include，需要变量 device；trial 为真时显示试车样式。 #}
+<div class="devbar{% if trial %} trial{% endif %}" id="device-bar">
+<div class="code">{{ device.code }}</div>
+<div class="name">{{ device.name }}</div>
+<div class="sub">{{ device.division }}{% if device.team %}｜班组：{{ device.team }}{% endif %}{% if trial %}｜<b>临时试车点检</b>{% endif %}</div>
+</div>

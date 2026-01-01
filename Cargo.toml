@@ -1,0 +1,72 @@
+# 设备点检表电子化 —— Rust 重写（工单 #18 一期）工作区。
+# Python 版（common/ collector/ main/ ferry/ seed/ scripts/ tests/）保留原目录作参照实现与行为标尺，不再新增功能。
+#
+# 成员职责：
+#   ei-core       双端共用的纯业务规则与基础设施：班次日历、点检项判定、摆渡包、任务队列、库迁移、照片证据。
+#   ei-collector  采集端（外网）：扫码填表、收妥落盘、本机队列打包、配置包接收。
+#   ei-main       主系统（内网）：摆渡包导入、判定引擎、异常事件、照片处理、管理端页面。
+#   ei-app        单二进制入口 equip-inspection：按子命令以不同角色运行（采集端/主系统网页与后台、摆渡、种子）。
+#   ei-smoke      端到端冒烟（从外部用 HTTP 驱动两端，与真人操作走同一条路）。
+[workspace]
+resolver = "3"
+members = ["crates/ei-core", "crates/ei-collector", "crates/ei-main", "crates/ei-app", "crates/ei-smoke"]
+
+[workspace.package]
+version = "0.20.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+regex = "1"
+rusqlite = { version = "0.41", features = ["bundled", "backup", "functions"] }
+# 主系统迁移 PostgreSQL（#41）：同步驱动 + 连接池，沿用现有同步写法（网页放阻塞线程池、后台线程同步）
+postgres = "0.19"
+r2d2 = "0.8"
+r2d2_postgres = "0.18"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "fs"] }
+axum = { version = "0.8", features = ["multipart"] }
+minijinja = { version = "2", features = ["loader"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+aes-gcm = "0.10"
+uuid = { version = "1", features = ["v4"] }
+# 照片只解 jpeg、png、webp（#54：gif、bmp 点检照片不会用到，不编进解码器，收窄外网数据的解析面；webp 待真机清单确认后再定去留）
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+kamadak-exif = "0.6"
+calamine = "0.39"
+rust_xlsxwriter = "0.100"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "cookies", "json", "rustls-tls"] }
+rcgen = "0.13"
+tempfile = "3"
+flate2 = "1"
+qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
+
+[profile.release]
+# 单二进制部署：发行版开 LTO 与单代码生成单元，体积与运行效率优先（构建慢一些可以接受）
+lto = "thin"
+codegen-units = 4
+
+# 调试版（含 cargo test）也把图片编解码库按优化编译（#54）：照片测试要编解码 4000×3000、8000×6000 的真实尺寸照片，
+# 不优化时单条测试要一分多钟；只影响这几个第三方库，自家代码照旧不优化、断点照常可用。发行版不受影响。
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3

@@ -1,0 +1,11 @@
+{# 一次纸电对账的结果（#11 第 8 条）：汇总 + 逐条差异，可导出并行验收报告（先记导出审计）。文案沿用 Python 版。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>纸电对账 #{{ run.id }}：{{ run.scope_text }}，{{ run.first_day }} ~ {{ run.last_day }}</h3>
+<p class="muted"><b>考核以纸表为准</b>；本页只列差异供并行验收。对账人 {{ run.created_by }} {{ run.created_at|t }}，纸表文件 {{ run.filename }}。</p>
+<p>{% for c in counts %}<a href="{{ c.href }}" class="tag {% if c.red %}red{% endif %}">{{ c.name }} {{ c.count }}</a> {% endfor %}
+｜<a href="/pilot/{{ run.id }}">只看差异</a>｜<a href="/pilot/{{ run.id }}/report.xlsx"><b>导出并行验收报告（Excel）</b></a></p></div>
+<div class="card"><h3>{{ only or '差异（纸有电无 / 电有纸无 / 异常项不一致）' }}（{{ rows|length }} 条）</h3>
+<table><tr><th>设备</th><th>日期</th><th>班次</th><th>类别</th><th>系统判定</th><th>纸表已填</th><th>纸表异常项</th><th>系统异常项</th></tr>
+{% for r in rows %}<tr><td>{{ r.code }} {{ r.name }}</td><td>{{ r.biz_date }}</td><td>{{ r.shift_name }}</td><td class="{% if r.discrepancy %}red{% endif %}">{{ r.category }}</td>
+<td>{{ r.system_state }}</td><td>{% if r.paper_filled %}是{% else %}否{% endif %}</td><td>{{ r.paper_abnormal|join('、') }}</td><td>{{ r.system_abnormal|join('、') }}</td></tr>
+{% else %}<tr><td colspan="8" class="green">没有这一类</td></tr>{% endfor %}</table></div>{% endblock %}

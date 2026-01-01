@@ -1,0 +1,140 @@
+{# 模板核对编辑页（工单 #10 第 6 条）：Excel 解析结果（或现行版本的编辑稿）先在这里逐项核对——
+   可改填法、范围上下限与开闭、是否必填、排序，可删行、加行；右侧是手机端填写效果的实时预览，边改边看，
+   在预览里输入实测值可试超限飘红（与采集端 numeric_hint.html 同一判定口径，见 common/item_rules.py）。
+   确认后点「发布为新版本」才生效；解析错了当场改，不必删掉重导。
+   删项护栏（第 4 条）：要删的项上有未关闭异常事件时发布被拒，下方列出这些事件，可迁移到保留的项或先去「异常事件」页关闭。 #}
+{% extends "base.html" %}{% block body %}
+<style>
+.draft-wrap{display:flex;gap:14px;align-items:flex-start}
+.draft-edit{flex:1;min-width:0;overflow-x:auto}
+.draft-edit input[type=text],.draft-edit input[type=number]{width:100%;box-sizing:border-box}
+.draft-edit td{vertical-align:top}
+.phone{width:340px;flex:none;position:sticky;top:8px;border:10px solid #333;border-radius:24px;background:#f4f6f8;
+  height:640px;overflow-y:auto;padding:10px;box-sizing:border-box;font-family:sans-serif}
+.phone .pcard{background:#fff;border-radius:10px;padding:10px;margin-bottom:10px;box-shadow:0 1px 3px #ccc}
+.phone .pitem{border-top:1px solid #eee;padding:8px 0}.phone .pitem:first-child{border-top:0}
+.phone .pmuted{color:#777;font-size:12px}.phone input{width:100%;padding:8px;border:1px solid #bbb;border-radius:8px;
+  box-sizing:border-box;margin-top:4px}
+.phone input.out-of-range{border-color:#c62828;background:#fdecea}
+.phone .pseg{display:flex;gap:6px;margin-top:4px}.phone .pseg span{flex:1;text-align:center;padding:7px;border:1px solid #bbb;
+  border-radius:8px;font-size:13px}.phone .pseg span.on{background:#e6f4ea;border-color:#2e7d32;font-weight:bold}
+.phone .palert{background:#fdecea;border:1px solid #ef9a9a;border-radius:8px;padding:6px;font-size:12px;color:#b71c1c;margin-top:4px}
+.phone .preq{color:#c62828;font-size:12px}
+tr.row-deleted td{opacity:.4}
+</style>
+<div class="card"><h3>模板核对：{{ draft.template_name }}</h3>
+<p class="muted">来源：{{ draft.source }}｜起草：{{ draft.created_by }} {{ draft.created_at[:16]|replace('T', ' ') }}
+{% if draft.template_id %}｜在现行 v{{ draft.base_version }} 的基础上修改（<a href="{{ url_for('admin.template_versions', template_id=draft.template_id) }}">看历史版本</a>）{% else %}｜新模板，发布后为 v1{% endif %}
+｜状态：{{ {'draft':'待核对（未生效）','published':'已发布为 v' ~ draft.published_version,'discarded':'已放弃'}[draft.state] }}</p>
+{% if editable %}<p class="muted">逐项核对：<b>填法</b>（打勾/数值/文字）、数值项的<b>上下限与是否含边界</b>（默认含边界＝闭区间）、<b>是否必填</b>、<b>排序</b>（改「序」号后保存即按新顺序排）。
+「原文」列是 Excel 里的正常范围原文，对照它检查解析对不对。文字项的文字只作备注，正常/异常靠开关，不从文字判异常。
+右侧预览就是操作者手机上看到的样子，可在预览里输入实测值试超限提示。</p>{% endif %}
+
+{% if blocking %}<div class="flash error"><b>{% if attempted %}发布被拦下：{% endif %}以下异常事件还没关闭，挂在要删除的点检项上，处置完才能发布（工单 #10 第 4 条）。</b>
+三种处置任选：①由设备部门/事业部设备员在 <a href="{{ url_for('review.abnormal') }}">异常事件</a> 页「确认恢复」关闭；
+②在本页迁移到本草稿保留的另一项（目标项接续这条事件：开始时刻、ERP 单号不变，迁移后目标项点检恢复正常或人工关闭才关闭；原事件留档不计，留痕）；
+③管理员在本页「因删项行政关闭」（#10 裁定第 3 条）：事件标「因删项行政关闭」、留痕，并通知所属事业部设备员与设备部门——这<b>不是</b>现场恢复确认，设备实际状况仍须设备员现场核实。
+<table><tr><th>设备</th><th>点检项（将删除）</th><th>异常开始</th><th>迁移到</th><th>因删项行政关闭</th></tr>
+{% for event in blocking %}<tr><td>{{ event.device_code }} {{ event.device_name }}</td><td>{{ event.item_name }}</td><td>{{ event.opened_at[:16]|replace('T', ' ') }}</td>
+<td>{% if targets %}<form method="post" action="{{ url_for('admin.template_draft_migrate_event', draft_id=draft.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="event_id" value="{{ event.id }}"><select name="to_item_id">{% for target in targets %}<option value="{{ target.id }}">{{ target.name }}</option>{% endfor %}</select>
+<input name="reason" placeholder="迁移原因（必填）" required size="16"> <button>迁移</button></form>{% else %}本草稿没有保留任何原有项，只能先关闭{% endif %}</td>
+<td>{% if editable %}<form method="post" action="{{ url_for('admin.template_draft_close_event', draft_id=draft.id) }}" onsubmit="return confirm('行政关闭不是现场恢复确认，会通知所属事业部设备员与设备部门。确定关闭？')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="event_id" value="{{ event.id }}"><input name="reason" placeholder="关闭原因（必填）" required size="16"> <button class="secondary">行政关闭</button></form>{% else %}—{% endif %}</td></tr>{% endfor %}
+</table></div>{% endif %}
+
+{% if removed %}<p class="flash warn">发布后将删除（停用）{{ removed|length }} 个现有点检项：{% for row in removed %}「{{ row.name }}」{% endfor %}。历史记录照旧保留并按各自固化的版本显示；有未关闭异常事件的项须先处置才能发布。</p>{% endif %}
+
+<form method="post" id="draft-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="row_count" id="row-count" value="{{ items|length }}">
+<div class="draft-wrap"><div class="draft-edit"><table id="draft-table">
+<tr><th>序</th><th>部位</th><th>点检项目</th><th>点检标准</th><th>方法</th><th>填法</th><th>下限</th><th>含下限</th><th>上限</th><th>含上限</th><th>单位</th><th>原文</th><th>必填</th><th title="关键安全项：采集页「本组全部正常」不覆盖，须逐项确认（工单 #12 第 2 条）">安全项</th><th>编号</th><th>删</th></tr>
+{% for item in items %}{% set p = 'r' ~ loop.index0 ~ '_' %}<tr data-row>
+<td><input type="number" name="{{ p }}order" value="{{ loop.index }}" style="width:48px" {% if not editable %}disabled{% endif %}></td>
+<td><input type="text" name="{{ p }}part" value="{{ item.part or '' }}" maxlength="50" {% if not editable %}disabled{% endif %}></td>
+<td><input type="text" name="{{ p }}name" value="{{ item.name or '' }}" maxlength="100" required {% if not editable %}disabled{% endif %}></td>
+<td><input type="text" name="{{ p }}standard" value="{{ item.standard or '' }}" maxlength="300" {% if not editable %}disabled{% endif %}></td>
+<td><input type="text" name="{{ p }}method" value="{{ item.method or '' }}" maxlength="100" {% if not editable %}disabled{% endif %}></td>
+<td><select name="{{ p }}fill_kind" {% if not editable %}disabled{% endif %}>{% for key, label in fill_kinds.items() %}<option value="{{ key }}" {% if key == item.fill_kind %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
+<td><input type="text" name="{{ p }}range_low" value="{{ '' if item.range_low is none else item.range_low }}" style="width:60px" {% if not editable %}disabled{% endif %}></td>
+<td><input type="checkbox" name="{{ p }}low_inclusive" value="1" {% if item.low_inclusive is not sameas false %}checked{% endif %} {% if not editable %}disabled{% endif %}></td>
+<td><input type="text" name="{{ p }}range_high" value="{{ '' if item.range_high is none else item.range_high }}" style="width:60px" {% if not editable %}disabled{% endif %}></td>
+<td><input type="checkbox" name="{{ p }}high_inclusive" value="1" {% if item.high_inclusive is not sameas false %}checked{% endif %} {% if not editable %}disabled{% endif %}></td>
+<td><input type="text" name="{{ p }}range_unit" value="{{ item.range_unit or '' }}" maxlength="20" style="width:52px" {% if not editable %}disabled{% endif %}></td>
+<td class="muted">{{ item.range_source or '' }}<input type="hidden" name="{{ p }}range_source" value="{{ item.range_source or '' }}"></td>
+<td><input type="checkbox" name="{{ p }}required" value="1" {% if item.required %}checked{% endif %} {% if not editable %}disabled{% endif %}></td>
+<td><input type="checkbox" name="{{ p }}safety_critical" value="1" {% if item.safety_critical %}checked{% endif %} {% if not editable %}disabled{% endif %}></td>
+<td class="muted">{% if item.item_id %}#{{ item.item_id }} 沿用{% if current_names.get(item.item_id) and current_names[item.item_id] != item.name %}<br>原名「{{ current_names[item.item_id] }}」{% endif %}{% else %}新增{% endif %}<input type="hidden" name="{{ p }}item_id" value="{{ item.item_id or '' }}"></td>
+<td><input type="checkbox" name="{{ p }}delete" value="1" {% if not editable %}disabled{% endif %}></td></tr>{% endfor %}
+</table>
+{% if editable %}<p><button type="button" id="add-row">＋ 加一行</button>
+<button name="action" value="save">保存核对修改（不发布）</button>
+<button name="action" value="publish" onclick="return confirm('发布后立即生效并下发采集端，之后的点检按新版本填写；历史记录不受影响。确认发布？')">发布为新版本</button>
+<button name="action" value="discard" formnovalidate onclick="return confirm('放弃这份草稿？现行模板不受影响。')">放弃草稿</button></p>{% endif %}
+</div>
+<div class="phone" id="phone-preview" aria-label="手机端填写效果预览"></div></div></form></div>
+
+<script>
+(function(){
+  var table=document.getElementById('draft-table'), phone=document.getElementById('phone-preview');
+  var kinds={{ fill_kinds|tojson }};
+  function val(row,suffix){var box=row.querySelector('[name$="_'+suffix+'"]');if(!box)return '';
+    return box.type==='checkbox'?box.checked:box.value.trim();}
+  function rangeText(low,high,lowIn,highIn,unit){
+    if(low===''&&high==='')return '';var text='';
+    if(low!=='')text+=low+(lowIn?' ≤ ':' < ');text+='值';if(high!=='')text+=(highIn?' ≤ ':' < ')+high;
+    return text+(unit?' '+unit:'');}
+  // 与 common/item_rules.py 的 value_out_of_range 同口径（采集端 numeric_hint.html 也是这一段）
+  function outOfRange(input){var text=input.value.trim();if(text==='')return false;var value=Number(text);if(isNaN(value))return false;
+    var d=input.dataset;if(d.low!==''&&d.low!==undefined){var low=Number(d.low);if(value<low||(value===low&&d.lowIn!=='1'))return true;}
+    if(d.high!==''&&d.high!==undefined){var high=Number(d.high);if(value>high||(value===high&&d.highIn!=='1'))return true;}return false;}
+  function esc(text){var div=document.createElement('div');div.textContent=text;return div.innerHTML;}
+  function render(){
+    var rows=[].slice.call(table.querySelectorAll('tr[data-row]')).map(function(row,index){
+      return {row:row,index:index,order:Number(val(row,'order'))||index+1,deleted:val(row,'delete')===true};});
+    rows.forEach(function(r){r.row.classList.toggle('row-deleted',r.deleted);});
+    rows=rows.filter(function(r){return !r.deleted&&val(r.row,'name')!=='';})
+      .sort(function(a,b){return a.order-b.order||a.index-b.index;});
+    var html='<div class="pcard"><b>样例设备（演示）</b><div class="pmuted">预览：操作者扫码后看到的逐项点检</div></div><div class="pcard"><b>② 逐项点检</b>';
+    rows.forEach(function(r,i){
+      var row=r.row,kind=val(row,'fill_kind'),required=val(row,'required')===true,safety=val(row,'safety_critical')===true;
+      html+='<div class="pitem"><b>'+(i+1)+'. '+esc(val(row,'name'))+'</b>'+(required&&kind!=='check'?' <span class="preq">必填</span>':'')+
+        (safety?' <span class="preq">关键安全项·须逐项确认</span>':'');
+      html+='<div class="pmuted">'+esc(val(row,'part'))+'｜标准：'+esc(val(row,'standard'))+'｜方法：'+esc(val(row,'method'))+'</div>';
+      if(kind==='numeric'){
+        var low=val(row,'range_low'),high=val(row,'range_high'),lowIn=val(row,'low_inclusive'),highIn=val(row,'high_inclusive');
+        var range=rangeText(low,high,lowIn,highIn,val(row,'range_unit'));
+        html+='<input class="preview-number" inputmode="decimal" placeholder="实测值（预览里可试填）" data-low="'+esc(low)+'" data-high="'+esc(high)+
+          '" data-low-in="'+(lowIn?'1':'0')+'" data-high-in="'+(highIn?'1':'0')+'" data-range="'+esc(range)+'">';
+        html+=range?'<div class="pmuted">正常范围：'+esc(range)+'，超出自动判异常</div>':'<div class="pmuted">（未设正常范围：不自动判定）</div>';
+        html+='<div class="palert" hidden></div>';
+      }else if(kind==='text'){
+        html+='<input placeholder="备注：仅作记录，不参与判定"><div class="pmuted">文字只作备注；本项正常还是异常，请用下面的开关选。</div>';
+      }
+      html+='<div class="pseg"><span class="on">正常</span><span>异常</span></div></div>';
+    });
+    phone.innerHTML=html+'</div>';
+    phone.querySelectorAll('.preview-number').forEach(function(input){
+      input.addEventListener('input',function(){var bad=outOfRange(input),alert=input.parentNode.querySelector('.palert');
+        input.classList.toggle('out-of-range',bad);alert.hidden=!bad;
+        alert.textContent=bad?'实测值 '+input.value.trim()+' 超出正常范围（'+input.dataset.range+'），提交后将自动判为异常。请核对小数点是否填错。':'';});
+    });
+  }
+  table.addEventListener('input',render);table.addEventListener('change',render);
+  var add=document.getElementById('add-row');
+  if(add)add.addEventListener('click',function(){
+    var count=document.getElementById('row-count'),index=Number(count.value),p='r'+index+'_';
+    var options=Object.keys(kinds).map(function(k){return '<option value="'+k+'">'+kinds[k]+'</option>';}).join('');
+    var row=document.createElement('tr');row.setAttribute('data-row','');
+    row.innerHTML='<td><input type="number" name="'+p+'order" value="'+(index+1)+'" style="width:48px"></td>'+
+      ['part','name','standard','method'].map(function(f){return '<td><input type="text" name="'+p+f+'"'+(f==='name'?' required':'')+'></td>';}).join('')+
+      '<td><select name="'+p+'fill_kind">'+options+'</select></td><td><input type="text" name="'+p+'range_low" style="width:60px"></td>'+
+      '<td><input type="checkbox" name="'+p+'low_inclusive" value="1" checked></td><td><input type="text" name="'+p+'range_high" style="width:60px"></td>'+
+      '<td><input type="checkbox" name="'+p+'high_inclusive" value="1" checked></td><td><input type="text" name="'+p+'range_unit" style="width:52px"></td>'+
+      '<td class="muted"><input type="hidden" name="'+p+'range_source" value=""></td><td><input type="checkbox" name="'+p+'required" value="1"></td><td><input type="checkbox" name="'+p+'safety_critical" value="1"></td>'+
+      '<td class="muted">新增<input type="hidden" name="'+p+'item_id" value=""></td><td><input type="checkbox" name="'+p+'delete" value="1"></td>';
+    table.appendChild(row);count.value=index+1;render();
+  });
+  render();
+})();
+</script>{% endblock %}

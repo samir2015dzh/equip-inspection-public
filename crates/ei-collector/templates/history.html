@@ -1,0 +1,14 @@
+{# 本机记录（#8 第 1 条定死边界，沿用 Python 版 history.html）：只显示本班已填内容（各版本逐项结果、#9 补充上报、免检申报）
+   与本机当前状态；历史点检记录只在内网主系统查。 #}
+{% extends "base.html" %}{% block body %}{% include "device_bar.html" %}<div class="card"><h2>本班已填内容</h2>
+<p class="belong">本班：{{ belong_label }}</p>
+{% include "device_state.html" %}
+{% for v in versions %}<h3>第 {{ v.version }} 版｜{{ v.time }} 提交｜签名 {{ v.signer }}</h3>
+<table><tr><th>点检项</th><th>结果</th><th>实测值/说明</th></tr>
+{% for r in v.results %}<tr><td>{{ r.item_name }}</td><td>{% if r.status == 'abnormal' %}<b style="color:#c62828">异常</b>{% else %}正常{% endif %}</td><td>{{ r.value }}{% if r.note %} {{ r.note }}{% endif %}</td></tr>{% endfor %}</table>
+{% else %}<p>本班还没有提交。</p>{% endfor %}
+{% if supplements %}<h3>本班异常补充上报</h3>
+{% for s in supplements %}<p>{{ s.time }}｜{{ s.signer }}：{% for r in s.results %}「{{ r.item_name }}」{{ r.note }}{% if not loop.last %}；{% endif %}{% endfor %}</p>{% endfor %}{% endif %}
+{% if exceptions %}<h3>本班免检申报</h3><table>{% for e in exceptions %}<tr><td>{% for r in e.results %}{{ r.reason }}{% endfor %}</td><td>{{ e.signer }}</td><td>{{ e.time }}</td></tr>{% endfor %}</table>{% endif %}
+<p class="muted">这里只显示本班内容。以前班次的点检记录已送往内网主系统，如需查看请找本事业部设备员。</p>
+<p><a href="/f/{{ token }}">返回点检表</a></p></div>{% endblock %}

@@ -1,0 +1,14 @@
+{# 操作留痕与导出审计（#11 第 1 条）：只读。两张表库里只追加（触发器禁止改删），本页不提供任何修改入口。文案沿用 Python 版。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>操作留痕与导出审计（只读）</h2>
+<p class="muted">留痕与导出审计只追加：任何角色（含管理员）在系统里都不能修改或删除（数据库层直接拒绝）。下表各列最近 {{ limit }} 条。</p>
+<form method="get" action="/audit">关键字 <input name="q" value="{{ keyword }}" size="14" placeholder="动作或详情"> 操作人 <input name="actor" value="{{ actor }}" size="10">
+导出种类 <select name="kind"><option value="">全部</option>{% for k in kinds %}<option{% if k == kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select> <button class="secondary">筛选</button></form></div>
+<div class="card"><h3>批量导出与二维码打印审计</h3>
+<table><tr><th>时间</th><th>操作人</th><th>种类</th><th>数据范围</th><th>条数</th><th>文件</th></tr>
+{% for e in exports %}<tr><td>{{ e.ts|t }}</td><td>{{ e.actor }}</td><td>{{ e.kind }}</td><td>{{ e.scope }}</td><td>{{ e.row_count }} {{ e.unit }}</td><td>{{ e.filename }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有导出记录</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>操作留痕</h3>
+<table><tr><th>时间</th><th>操作人</th><th>动作</th><th>详情</th></tr>
+{% for a in audit %}<tr><td>{{ a.ts|t }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td>{{ a.detail }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">没有记录</td></tr>{% endfor %}</table></div>{% endblock %}

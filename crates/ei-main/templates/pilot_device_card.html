@@ -1,0 +1,35 @@
+{# 设备详情页上「设备身份、铭牌豁免、试点、调拨」卡片（#20 三期，由 device_detail.html 引入；数据在 pilot 键下，见 web/pages_pilot.rs）：
+   档案号 device_id（#11 第 5 条）、铭牌损毁临时豁免期（#11 第 6 条）、试点标签（#11 第 8 条）、跨事业部调拨与调拨前历史可见权（#4 第 8 条）。
+   文案沿用 Python 版 device_detail.html。 #}
+<div class="card" id="plate-waiver"><h3>设备身份、铭牌豁免、试点与调拨</h3>
+<p>档案号 device_id：<b>{{ device.id }}</b>{% if pilot.pilot_tag %}　试点：<span class="tag orange">{{ pilot.pilot_tag }}</span>{% endif %}
+<span class="muted">（系统生成、永不复用；编号可被报废后的新设备复用，新旧档案各自独立、不串账）</span></p>
+{% if not device.retired_at %}<h4>铭牌损毁临时豁免期</h4>
+<p class="muted">铭牌损毁、字迹不清时用（#11 第 6 条）：豁免期内铭牌照上的编号读不清只记提示、不标红；指纹查重、拍摄时间、读出别的设备编号（错拍他机）等校验照旧。最长 {{ pilot.waiver_max_days }} 天，到期自动恢复。</p>
+{% if pilot.active_waiver %}<p class="orange">生效中：{{ pilot.active_waiver.starts_at|t }} 至 {{ pilot.active_waiver.ends_at|t }}（{{ pilot.active_waiver.set_by }}：{{ pilot.active_waiver.reason }}）</p>
+{% if can.set_plate_waiver %}<form method="post" action="/devices/{{ device.id }}/plate-waiver"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revoke" value="{{ pilot.active_waiver.id }}">撤销原因 <input name="note" required size="24" placeholder="如：铭牌已补做"> <button class="secondary">提前撤销</button></form>{% endif %}
+{% elif can.set_plate_waiver %}<form method="post" action="/devices/{{ device.id }}/plate-waiver"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+天数 <select name="days">{% for d in pilot.waiver_day_options %}<option{% if d == pilot.waiver_max_days %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+铭牌情况 <input name="reason" required size="36" placeholder="如：铭牌被油污覆盖、字迹不清，已报补做"> <button>设豁免期</button></form>{% endif %}{% endif %}
+{% if pilot.waivers %}<table style="margin-top:8px"><tr><th>起</th><th>止</th><th>设定人</th><th>原因</th><th>结束</th></tr>
+{% for w in pilot.waivers %}<tr><td>{{ w.starts_at|t }}</td><td>{{ w.ends_at|t }}</td><td>{{ w.set_by }}</td><td>{{ w.reason }}</td>
+<td>{% if w.end_kind %}{{ w.end_kind }} {{ w.ended_at|t }} {{ w.ended_by or '' }}{% if w.end_note %}：{{ w.end_note }}{% endif %}{% else %}—{% endif %}</td></tr>{% endfor %}</table>{% endif %}
+{% if can.manage_pilot %}<h4>试点标签（管理员）</h4>
+<form method="post" action="/devices/{{ device.id }}/pilot-tag"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+试点标签 <input name="pilot_tag" value="{{ pilot.pilot_tag or '' }}" size="16" maxlength="{{ pilot.pilot_tag_max }}" placeholder="如：首批试点"> <button class="secondary">保存</button>
+<span class="muted">纸电双轨对账与试运行清库按它圈定范围；留空即移出试点。</span></form>{% endif %}
+<h4>调拨与历史可见</h4>
+<p class="muted">点检记录、漏检、异常事件生成时已固化当时的事业部与班组，统计按固化归属汇总，不随调拨回溯漂移。调拨后新事业部默认只看调拨之后的记录，调拨前历史由管理员授权。</p>
+{% if can.transfer_device and not device.retired_at %}<form method="post" action="/devices/{{ device.id }}/transfer"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+调入事业部 <input name="to_division" required list="division-list" size="12"><datalist id="division-list">{% for d in pilot.known_divisions %}<option value="{{ d }}">{% endfor %}</datalist>
+班组 <input name="to_team" size="8"> 原因 <input name="reason" required size="24"> <button>调拨</button></form>{% endif %}
+<table style="margin-top:8px"><tr><th>调拨时间</th><th>调出</th><th>调入</th><th>操作人</th><th>原因</th></tr>
+{% for t in pilot.transfers %}<tr><td>{{ t.transferred_at|t }}</td><td>{{ t.from_division }}/{{ t.from_team or '—' }}</td><td>{{ t.to_division }}/{{ t.to_team or '—' }}</td><td>{{ t.transferred_by }}</td><td>{{ t.reason }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">没有调拨记录</td></tr>{% endfor %}</table>
+{% if can.grant_device_history %}<h4>调拨前历史可见授权（管理员）</h4>
+<form method="post" action="/devices/{{ device.id }}/history-grant"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+授权事业部 <select name="division">{% for d in pilot.known_divisions %}<option>{{ d }}</option>{% endfor %}</select> <button class="secondary">授权查看调拨前历史</button></form>{% endif %}
+{% for g in pilot.grants %}<p>{{ g.division }}：{{ g.granted_by }} {{ g.granted_at|t }} 授权{% if g.revoked_at %}，{{ g.revoked_by }} {{ g.revoked_at|t }} 已撤销
+{% elif can.grant_device_history %}<form method="post" action="/devices/{{ device.id }}/history-grant" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="revoke" value="{{ g.id }}"><button class="secondary">撤销</button></form>{% endif %}</p>{% endfor %}</div>
