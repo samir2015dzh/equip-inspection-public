@@ -1,0 +1,19 @@
+{# 保养与精度检测计划·年度精度检测计划（工单 #38）：设备员年底上报下一年度精度检测计划，按计划日期落到各月；
+   距上次检测（或本年更早一次已排检测）超过阈值的标红提醒，能报、不拦截；没有上次检测时间的提示去导入。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>年度精度检测计划 · {{ year }} 年</h2>
+<p><a href="/maintenance-plans/precision?year={{ prev_year }}">← {{ prev_year }}</a>　<a href="/maintenance-plans/precision?year={{ next_year }}">{{ next_year }} →</a>
+　|　<a href="/maintenance-plans">月计划表</a>　<a href="/maintenance-plans/last-tests">上次精度检测时间</a></p>
+<p class="muted">精度检测计划在月计划表里上报（类型选「精度检测」）。间隔起点取上次精度检测日期与这台设备更早一次已排检测中较晚的那个，超过 {{ settings.interval_days }} 天标红。</p>
+<p>全年 <b>{{ active_count }}</b> 条{% if interval_over_count %}，<span class="red">间隔超期 {{ interval_over_count }} 条</span>{% endif %}{% if interval_missing_count %}，<span class="orange">缺上次检测时间 {{ interval_missing_count }} 条</span>{% endif %}{% if duplicate_count %}，<span class="red">同月重复 {{ duplicate_count }} 条</span>{% endif %}。</p>
+</div>
+<div class="card">
+<table><tr><th>月份</th><th>事业部</th><th>设备编号</th><th>设备名称</th><th>计划日期</th><th>间隔</th><th>上报人</th></tr>
+{% for m in months %}{% for r in m.rows %}<tr{% if r.withdrawn_at %} class="grey"{% endif %}>
+{% if loop.first %}<td rowspan="{{ m.rows|length }}">{{ m.month }}<br><span class="muted">{{ m.active }} 条</span></td>{% endif %}
+<td>{{ r.division }}</td><td{% if r.duplicate or r.interval_over %} class="cell-red"{% endif %}>{% if r.withdrawn_at %}<s>{{ r.device_code }}</s>{% else %}{{ r.device_code }}{% endif %}</td><td>{{ r.device_name }}</td><td>{{ r.plan_date }}</td>
+<td>{% if r.withdrawn_at %}<span class="muted">已撤回</span>{% elif r.interval_over %}<span class="red">{{ r.interval_text }}</span>{% elif r.interval_missing %}<span class="orange">{{ r.interval_text }}</span>{% else %}{{ r.interval_text }}{% endif %}{% if r.duplicate %}<br><span class="red">同月重复</span>{% endif %}</td>
+<td>{{ r.reported_by }}</td></tr>
+{% else %}<tr><td>{{ m.month }}</td><td colspan="6" class="muted">没有排精度检测</td></tr>{% endfor %}{% endfor %}
+</table></div>
+{% endblock %}

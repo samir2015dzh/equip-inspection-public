@@ -1,0 +1,67 @@
+# Rust + PostgreSQL 版交班峰值压测（工单 #2 范围 5、工单 #32）：
+# 针对现行 docker-compose.yml（Rust 单二进制 + PostgreSQL 18 + Authelia 网关）实跑 300 人 / 10 分钟带照片提交，
+# 输出 Markdown 报告写入运行摘要，并附 /upload-stats 现场定性方法（docs/concurrency-audit.md 第六节）对照。
+# 跑一次十几分钟，不随每次推送跑：PR 打上 load-test 标签时跑（之后该 PR 每次推送都跑），或手动触发。
+name: load-test
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      users:
+        description: 操作者人数
+        default: "300"
+      duration:
+        description: 提交时段（秒）
+        default: "600"
+
+jobs:
+  compose-load-test:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'load-test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      USERS: ${{ github.event.inputs.users || '300' }}
+      DURATION: ${{ github.event.inputs.duration || '600' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 构建并启动 Rust + PostgreSQL docker compose
+        run: |
+          docker compose up --build -d
+          for service in postgres main collector authelia; do
+            for i in $(seq 1 60); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q $service)")" = healthy ] && break
+              sleep 3
+            done
+          done
+          docker compose ps -a
+      - name: 运行环境
+        run: |
+          echo "CPU：$(nproc) 核；内存：$(free -g | awk '/Mem:/{print $2}') GB"
+          docker compose ps --format "table {{.Service}}\t{{.State}}\t{{.Status}}"
+      - name: Rust 版交班峰值压测（在 tester 容器内运行：采集端直连，管理端经网关 + Authelia 登录）
+        run: |
+          mkdir -p load-out && chmod 777 load-out
+          docker compose run --rm -v "$PWD/load-out:/out" tester ei-smoke --load-test \
+            --collector-url http://collector:5001 \
+            --main-url https://admin.equip-demo.example.com:8443 \
+            --auth-url https://auth.equip-demo.example.com:8443 --insecure \
+            --ops-key demo-only-ops-key-change-me \
+            --users "$USERS" --duration "$DURATION" \
+            --report /out/load-report.md --json /out/load-results.json \
+            --environment-note "docker compose Rust + PostgreSQL 18（GitHub Actions ubuntu-latest，$(nproc) 核；压测客户端与各服务同机）"
+      - name: 取回报告
+        if: always()
+        run: |
+          [ -f load-out/load-report.md ] && cat load-out/load-report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: load-test-report
+          path: load-out/
+      - name: 失败时输出各服务日志
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+      - name: 收尾
+        if: always()
+        run: docker compose down -v

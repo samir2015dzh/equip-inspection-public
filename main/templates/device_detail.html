@@ -1,0 +1,100 @@
+{# 设备详情：应检班次、状态（当天生效）、停用（报废）、调拨与调拨前历史授权（工单 #4 第 1、6、8 条）；
+   工单 #11：device_id 与同编号其他档案（第 5 条）、铭牌损毁豁免期（第 6 条）、停用恢复（第 7 条）、试点标签（第 8 条）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>{{ device.code }} {{ device.name }}{% if device.retired_at %} <span class="tag" style="background:#c62828;color:#fff">已停用（报废）</span>{% endif %}</h3>
+<p>事业部：{{ device.division }}｜班组：{{ device.team or '—' }}｜类别：{{ device.category or '—' }}｜模板：{{ template.name if template else '（未绑定）' }}｜建档：{{ device.created_at[:16] }}｜档案号 device_id：{{ device.id }}{% if device.pilot_tag %}｜试点：<span class="tag orange">{{ device.pilot_tag }}</span>{% endif %}</p>
+{% if namesakes %}<p class="muted">同编号的其他档案（编号复用，新旧档案各自独立、记录互不串账，工单 #11 第 5 条）：{% for n in namesakes %}<a href="{{ url_for('admin.device_detail', device_id=n.id) }}">device_id {{ n.id }} {{ n.name }}</a>{% if n.retired_at %}（{{ n.retired_at[:10] }} 已停用）{% else %}（在用）{% endif %}{% if not loop.last %}；{% endif %}{% endfor %}</p>{% endif %}
+<p>当前应检班次：<b>{{ plan_text }}</b>｜今日状态：<b>{{ status }}</b>{% if open_events %}｜<span class="red">未关闭异常事件 {{ open_events|length }} 个</span>{% endif %}</p>
+{% if bindings %}<p class="muted">模板绑定留痕（工单 #10）：{% for b in bindings %}{{ b.changed_at[:16]|replace('T',' ') }} {{ b.changed_by or '' }} {% if b.previous_template_id %}由「{{ b.previous_template_name }}」换绑为{% else %}绑定{% endif %}「{{ b.template_name or '（未绑定）' }}」（{{ b.note }}）{% if not loop.last %}；{% endif %}{% endfor %}。换绑前的记录仍按各自固化的模板版本显示。</p>{% endif %}
+{% if device.retired_at %}<p class="muted">停用于 {{ device.retired_at[:16]|replace('T',' ') }}（{{ device.retired_by }}）：{{ device.retire_reason }}。设备档案与全部历史记录保留，二维码令牌已作废。</p>{% endif %}
+{% for r in restorations %}<p class="muted">停用恢复：{{ r.restored_at[:16]|replace('T',' ') }} {{ r.restored_by }} 恢复在用（原停用于 {{ (r.previous_retired_at or '')[:16]|replace('T',' ') }}：{{ r.previous_retire_reason }}），重发令牌 <code>{{ r.new_token_hint }}…</code>；恢复原因：{{ r.reason }}</p>{% endfor %}
+</div>
+
+{% if device.retired_at and can('restore_device') %}<div class="card"><h3>停用恢复（管理员）</h3>
+{% if code_in_use %}<p class="red">编号 {{ device.code }} 已由另一台在用设备（<a href="{{ url_for('admin.device_detail', device_id=code_in_use.id) }}">device_id {{ code_in_use.id }}</a>）复用，本档案不能恢复成同编号。</p>
+{% else %}<form method="post" action="{{ url_for('admin.device_restore', device_id=device.id) }}" onsubmit="return confirm('恢复后状态今天起改回在用、今天尚未出结论的班次起恢复应检，并重新生成二维码（旧标签仍然无效，需打印新标签）。确定恢复？')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+原因 <input name="reason" required size="40" placeholder="如：误停用，设备仍在用"> <button>恢复在用并重发二维码</button></form>
+<p class="muted">用于误停用的补救。恢复全程留痕（谁、何时、为何、恢复前的停用信息）；停用期间的班次按当时状态免检，不追溯改写。</p>{% endif %}</div>{% endif %}
+
+{% if not device.retired_at %}<div class="card" id="plate-waiver"><h3>铭牌损毁临时豁免期</h3>
+<p class="muted">铭牌损毁、字迹不清时用（工单 #11 第 6 条）：豁免期内铭牌照上的编号读不清只记提示、不标红；指纹查重、拍摄时间、读出别的设备编号（错拍他机）等校验照旧。最长 {{ waiver_max_days }} 天，到期自动恢复。</p>
+{% if active_waiver %}<p class="orange">生效中：{{ active_waiver.starts_at[:16]|replace('T',' ') }} 至 {{ active_waiver.ends_at[:16]|replace('T',' ') }}（{{ active_waiver.set_by }}：{{ active_waiver.reason }}）</p>
+{% if can('set_plate_waiver') %}<form method="post" action="{{ url_for('admin.device_plate_waiver', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="revoke" value="{{ active_waiver.id }}">撤销原因 <input name="note" required size="24" placeholder="如：铭牌已补做"> <button class="secondary">提前撤销</button></form>{% endif %}
+{% elif can('set_plate_waiver') %}<form method="post" action="{{ url_for('admin.device_plate_waiver', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+天数 <select name="days">{% for d in range(1, waiver_max_days + 1) %}<option{% if d == waiver_max_days %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+铭牌情况 <input name="reason" required size="36" placeholder="如：铭牌被油污覆盖、字迹不清，已报补做"> <button>设豁免期</button></form>{% endif %}
+{% if waivers %}<table style="margin-top:8px"><tr><th>起</th><th>止</th><th>设定人</th><th>原因</th><th>结束</th></tr>
+{% for w in waivers %}<tr><td>{{ w.starts_at[:16]|replace('T',' ') }}</td><td>{{ w.ends_at[:16]|replace('T',' ') }}</td><td>{{ w.set_by }}</td><td>{{ w.reason }}</td>
+<td>{% if w.end_kind %}{{ w.end_kind }} {{ (w.ended_at or '')[:16]|replace('T',' ') }} {{ w.ended_by or '' }}{% if w.end_note %}：{{ w.end_note }}{% endif %}{% else %}—{% endif %}</td></tr>{% endfor %}</table>{% endif %}</div>{% endif %}
+
+{% if can('manage_pilot') %}<div class="card"><h3>试点标签（管理员）</h3>
+<form method="post" action="{{ url_for('admin.device_pilot_tag', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+试点标签 <input name="pilot_tag" value="{{ device.pilot_tag or '' }}" size="16" maxlength="30" placeholder="如：首批试点"> <button class="secondary">保存</button>
+<span class="muted">纸电双轨对账与试运行清库按它圈定范围（工单 #11 第 8 条）；留空即移出试点。</span></form></div>{% endif %}
+
+{# 工单 #6：二维码标签补打与令牌作废重发（设备员限本事业部，设备部门/管理员全部），令牌留痕 #}
+{% if can('manage_qr_codes') %}<div class="card" id="labels"><h3>二维码标签</h3>
+{% if fill_url %}<p><img src="{{ url_for('admin.device_qr', device_id=device.id) }}" width="110" style="vertical-align:middle">
+填表链接（演示用）：<a href="{{ fill_url }}" target="_blank">{{ fill_url }}</a></p>
+<p><a href="{{ url_for('admin.labels', device_id=device.id) }}"><b>打印标签</b></a>
+　直接下载：{% for key, layout in layouts.items() %}<a href="{{ url_for('admin.labels_pdf', device_id=device.id, layout=key) }}">{{ layout.name }}</a>{% if not loop.last %}｜{% endif %}{% endfor %}</p>
+<p class="muted">标签污损、脱落只需补打同一张标签（二维码不变）；标签遗失或可能被人拿走时，先作废重发再打印新标签。</p>
+<form method="post" action="{{ url_for('admin.device_reissue_token', device_id=device.id) }}" onsubmit="return confirm('作废后旧标签立即作废（采集端收到新配置后扫旧标签会提示已作废），需要打印新标签换贴，确定？')">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><b>作废重发：</b>原因 <select name="reason" required><option value="">请选择</option>
+{% for r in reissue_reasons %}<option>{{ r }}</option>{% endfor %}</select>
+{# 说明上限 150 字（REISSUE_DETAIL_MAX_CHARS）；服务端拼「原因：说明」后总上限 200 字，150 + 原因 5 字不会被截断，两数口径见 main/device_registry.py #}
+说明 <input name="detail" size="30" maxlength="{{ reissue_detail_max }}" placeholder="如：标签被油污盖住无法识读（选「其他」时必填）">
+<button class="secondary">作废旧二维码并生成新二维码</button></form>{% endif %}
+<table style="margin-top:8px"><tr><th>令牌</th><th>发出</th><th>状态</th><th>作废时间</th><th>作废人</th><th>原因</th><th>新令牌</th></tr>
+{% set hints = {} %}{% for t in token_history %}{% set _ = hints.update({t.id: t.token_hint}) %}{% endfor %}
+{% for t in token_history %}<tr><td><code>{{ t.token_hint }}…</code></td><td>{{ t.issued_at[:16]|replace('T',' ') }} {{ t.issued_by or '' }}（{{ t.issue_note }}）</td>
+<td>{% if t.revoked_at %}<span class="red">已作废</span>{% else %}<span class="green">现行</span>{% endif %}</td>
+<td>{{ (t.revoked_at or '')[:16]|replace('T',' ') }}</td><td>{{ t.revoked_by or '' }}</td><td>{{ t.revoke_reason or '' }}</td>
+<td>{% if t.replaced_by_id %}<code>{{ hints.get(t.replaced_by_id, '') }}…</code>{% endif %}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">暂无令牌记录</td></tr>{% endfor %}</table>
+<p class="muted">二维码只含随机令牌，作废的令牌永不复用。作废在主系统即刻生效：此后从旧标签提交进来的数据被导入层拦下、不入正式账，并发通知。</p></div>{% endif %}
+
+{% macro open_event_choice() %}{% if open_events %}<p class="red">该设备有 {{ open_events|length }} 个未关闭的异常事件（{% for e in open_events %}{{ e.item_name }}{% if not loop.last %}、{% endif %}{% endfor %}），转为非在用时必须选择：
+{% for key, label in open_event_actions.items() %}<label><input type="radio" name="open_event_action" value="{{ key }}">{{ label }}</label> {% endfor %}</p>{% endif %}{% endmacro %}
+
+{% if can('set_shift_plan') and not device.retired_at %}<div class="card"><h3>改应检班次（单台）</h3>
+<form method="post" action="{{ url_for('admin.device_shift_plan', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+{% for key in shift_keys %}<label><input type="checkbox" name="shifts" value="{{ key }}">{{ shift_name(key) }}</label> {% endfor %}
+生效日 <input type="date" name="effective_date" value="{{ earliest }}" min="{{ earliest }}"> 说明 <input name="note"> <button>登记</button>
+<p class="muted">选今天即当天生效：今天尚未出结论的班次立即按新设置判定；已提交、已判漏检、已申报例外的班次不追溯改写。</p></form>
+<table style="margin-top:8px"><tr><th>生效日</th><th>应检班次</th><th>改前</th><th>改动人</th><th>改动时间</th><th>说明</th></tr>
+{% for p in plans %}<tr><td>{{ p.effective_date }}</td><td>{{ shift_plan_names(p.shift_plan) }}</td><td>{{ shift_plan_names(p.previous_plan) if p.previous_plan else '—' }}</td><td>{{ p.changed_by }}</td><td>{{ p.changed_at[:16] }}</td><td>{{ p.note or '' }}</td></tr>{% endfor %}</table></div>{% endif %}
+
+<div class="card"><h3>设备状态（闲置/封存/停运期间自动免检）</h3>
+{% if can('set_device_status') and not device.retired_at %}<form method="post" action="{{ url_for('admin.device_status', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+状态 <select name="status"><option>在用</option>{% for s in exempt_statuses %}<option>{{ s }}</option>{% endfor %}</select>
+起始日 <input type="date" name="first_day" value="{{ earliest }}" min="{{ earliest }}"> 止期（可空＝长期） <input type="date" name="last_day">
+说明 <input name="note" required placeholder="如：订单结束封存"> <button>设定</button>
+{{ open_event_choice() }}
+<p class="muted">设为「在用」= 从起始日起恢复点检。起始日最早今天（当天生效）；历史区间保留，已出结论的班次不追溯。<br>
+止期可以不填（闲置/封存常见）：长期免检，手动改回「在用」才恢复考核。设了止期的（维修/停运常见），到期前 24 小时会在首页待办里提醒，可「按期恢复在用」确认或一键延期（工单 #12 第 10 条）。</p></form>{% endif %}
+<table><tr><th>状态</th><th>起</th><th>止</th><th>设定人</th><th>设定时间</th><th>说明</th></tr>
+{% for p in periods %}<tr><td>{{ p.status }}</td><td>{{ p.first_day }}</td><td>{{ p.last_day or '长期（改回在用才恢复）' }}{% if p.end_confirmed_at %}<br><span class="muted">{{ p.end_confirmed_by }} 已确认按期恢复</span>{% endif %}</td><td>{{ p.set_by }}</td><td>{{ p.set_at[:16] }}</td><td>{{ p.note or '' }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">一直在用</td></tr>{% endfor %}</table></div>
+
+{% if can('set_device_status') and not device.retired_at %}<div class="card"><h3>停用（报废）</h3>
+<form method="post" action="{{ url_for('admin.device_retire', device_id=device.id) }}" onsubmit="return confirm('停用后二维码令牌立即作废；误停用只能由管理员走「停用恢复」并重发二维码，确定停用？')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+原因 <input name="reason" required size="40" placeholder="如：设备报废处置"> <button>停用（报废）</button>
+{{ open_event_choice() }}
+<p class="muted">设备只许停用、不许删除：档案与全部点检记录、漏检、异常事件保留可查；停用即作废二维码令牌，采集端收到新配置后旧标签扫码提示无效。</p></form></div>{% endif %}
+
+<div class="card"><h3>调拨与历史可见</h3>
+<p class="muted">点检记录、漏检、异常事件生成时已固化当时的事业部与班组，统计按固化归属汇总，不随调拨回溯漂移。调拨后新事业部默认只看调拨之后的记录，调拨前历史由管理员授权。</p>
+{% if can('transfer_device') and not device.retired_at %}<form method="post" action="{{ url_for('admin.device_transfer', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+调入事业部 <input name="to_division" required list="division-list" size="12"><datalist id="division-list">{% for d in known_divisions %}<option value="{{ d }}">{% endfor %}</datalist>
+班组 <input name="to_team" size="8"> 原因 <input name="reason" required size="24"> <button>调拨</button></form>{% endif %}
+<table style="margin-top:8px"><tr><th>调拨时间</th><th>调出</th><th>调入</th><th>操作人</th><th>原因</th></tr>
+{% for t in transfers %}<tr><td>{{ t.transferred_at[:16]|replace('T',' ') }}</td><td>{{ t.from_division }}/{{ t.from_team or '—' }}</td><td>{{ t.to_division }}/{{ t.to_team or '—' }}</td><td>{{ t.transferred_by }}</td><td>{{ t.reason }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">没有调拨记录</td></tr>{% endfor %}</table>
+{% if can('grant_device_history') %}<h4>调拨前历史可见授权（管理员）</h4>
+<form method="post" action="{{ url_for('admin.device_history_grant', device_id=device.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+授权事业部 <select name="division">{% for d in known_divisions %}<option>{{ d }}</option>{% endfor %}</select> <button class="secondary">授权查看调拨前历史</button></form>{% endif %}
+{% for g in grants %}<p>{{ g.division }}：{{ g.granted_by }} {{ g.granted_at[:16]|replace('T',' ') }} 授权{% if g.revoked_at %}，{{ g.revoked_by }} {{ g.revoked_at[:16]|replace('T',' ') }} 已撤销
+{% elif can('grant_device_history') %}<form method="post" action="{{ url_for('admin.device_history_grant', device_id=device.id) }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="revoke" value="{{ g.id }}"><button class="secondary">撤销</button></form>{% endif %}</p>{% endfor %}</div>{% endblock %}

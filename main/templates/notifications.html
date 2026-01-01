@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>系统内通知</h3>
+<p class="muted">事后补报超限等需要设备管理部门注意的事。系统外推送（短信/微信等）口径未定，目前只在系统内看。</p>
+<table><tr><th>时间</th><th>类型</th><th>事业部</th><th>内容</th><th>处理</th></tr>
+{% for n in rows %}<tr><td>{{ n.created_at[:16]|replace('T',' ') }}</td><td class="red">{{ n.kind }}</td><td>{{ n.division or '' }}</td>
+<td><b>{{ n.title }}</b><br>{{ n.detail }}</td>
+<td>{% if n.handled_at %}<span class="green">已处理</span>：{{ n.handle_note }}<br><span class="muted">{{ n.handled_by }} {{ n.handled_at[:16]|replace('T',' ') }}</span>
+{% elif can('handle_notifications') %}<form method="post" action="{{ url_for('review.notification_handle', notification_id=n.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input name="note" required placeholder="处理结论"> <button>标已处理</button></form>{% else %}待设备部门处理{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="green">没有通知</td></tr>{% endfor %}</table></div>{% endblock %}

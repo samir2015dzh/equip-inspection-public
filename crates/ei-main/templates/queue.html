@@ -1,0 +1,13 @@
+{# 队列（#2、#16 并入设计基线）：任务按车道分进程/线程处理，回收按任务种类限定——导入车道与照片车道各一个线程，
+   备份车道是独立进程（一期只立骨架），重活不串行挤在一处。这里看队列深度、最老等待、失败任务并可手动重试。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>任务队列</h2>
+<p>待处理 <b>{{ stats.pending }}</b>　处理中 <b>{{ stats.running }}</b>　失败待重试 <b class="{% if stats.failed %}red{% endif %}">{{ stats.failed }}</b>　已完成（保留 7 天）{{ stats.done }}</p>
+<p>最老一条等待：<b>{{ stats.oldest_wait_seconds }}</b> 秒</p>
+<table style="width:auto"><tr><th>种类</th><th>未完成</th></tr>{% for k in stats.waiting_by_kind %}<tr><td>{{ k[0] }}</td><td>{{ k[1] }}</td></tr>{% else %}<tr><td colspan="2" class="muted">队列为空</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>车道</h3><table style="width:auto"><tr><th>车道</th><th>只回收这些种类</th></tr>{% for l in lanes %}<tr><td>{{ l.name }}</td><td>{{ l.kinds }}</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>失败任务（最近 50 条）</h3><table><tr><th>编号</th><th>种类</th><th>对象</th><th>次数</th><th>原因</th><th></th></tr>
+{% for t in stats.failed_tasks %}<tr><td>{{ t[0] }}</td><td>{{ t[1] }}</td><td class="muted">{{ t[2] }}</td><td>{{ t[3] }}</td><td>{{ t[4] }}</td>
+<td><form method="post" action="/queue/{{ t[0] }}/retry"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="secondary">重试</button></form></td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有失败任务。</td></tr>{% endfor %}</table></div>
+{% endblock %}

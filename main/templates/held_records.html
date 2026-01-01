@@ -1,0 +1,26 @@
+{# 作废令牌拦截区（工单 #8 第 2 条）：用已作废二维码提交的记录不入账，在这里核实后放行或作废。 #}
+{% extends "base.html" %}{% block title %}作废令牌拦截区{% endblock %}{% block body %}
+<div class="card"><h3>作废令牌拦截区</h3>
+<p>这些记录是用<b>已作废的二维码</b>提交的（例如旧标签换新后还有人扫旧码），系统没有入账，单独放在这里，并已通知设备部门和所属事业部设备员。</p>
+<p class="muted">核实后二选一：确认是本设备的真实点检（例如新标签当时还没贴到位）就<b>放行入账</b>，其余校验照常做；来历不明就<b>作废</b>，记录不入账但原样留档。两种处置都要写理由，留痕可查。只能处置自己负责事业部的设备。</p>
+<table><tr><th>拦截时间</th><th>设备</th><th>班次</th><th>内容</th><th>拦截原因</th><th>处置</th></tr>
+{% for h in rows %}<tr>
+<td>{{ h.held_at[:16]|replace('T',' ') }}</td>
+<td>{{ h.device_code or '（设备编号不明）' }}<br><span class="muted">{{ h.division or '' }}</span></td>
+<td>{{ h.biz_date or '' }} {{ shift_name(h.shift_key) if h.shift_key else '' }}</td>
+<td>{{ kind_names.get(h.record_kind, h.record_kind) }}<br><span class="muted">{{ summaries[h.submission_uuid] }}</span></td>
+<td class="red">{{ h.reason }}</td>
+<td>{% if h.state == 'pending' %}
+  {% if can('handle_held_records') %}
+  <form method="post" action="{{ url_for('review.held_handle', submission_uuid=h.submission_uuid, action='release') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input name="note" required maxlength="300" placeholder="放行理由（必填）"> <button>放行入账</button></form>
+  <form method="post" action="{{ url_for('review.held_handle', submission_uuid=h.submission_uuid, action='discard') }}" style="margin-top:4px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input name="note" required maxlength="300" placeholder="作废理由（必填）"> <button class="secondary">作废</button></form>
+  {% else %}<span class="orange">待设备部门或本事业部设备员处置</span>{% endif %}
+  {% if h.import_detail %}<div class="red">上次放行入账没成功：{{ h.import_detail }}</div>{% endif %}
+{% else %}
+  <span class="{{ 'green' if h.state == 'released' else ('orange' if h.state == 'releasing' else 'grey') }}">{{ state_names[h.state] }}</span>{% if h.handle_note %}：{{ h.handle_note }}{% endif %}
+  <br><span class="muted">{{ h.handled_by or '' }} {{ (h.handled_at or '')[:16]|replace('T',' ') }}</span>
+  {% if h.import_detail %}<br><span class="muted">{{ h.import_detail }}</span>{% endif %}
+{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="green">没有被拦截的记录</td></tr>{% endfor %}</table></div>{% endblock %}

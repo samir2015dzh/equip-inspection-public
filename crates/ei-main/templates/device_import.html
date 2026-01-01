@@ -1,0 +1,20 @@
+{# 设备名单导入两步预检（#11 第 2 条）：第一步只预检不落库，逐行列出动作、字段变化、被忽略的受保护字段与错误；
+   第二步确认提交，只提交非错误行，逐行各自成败。班组受保护（#11 裁定①）：导入不更新班组，预检页列「已忽略」。
+   提交中途被打断（#57）：提交中时列出已处理的行；超过中断判定时长没有进展的给「继续提交」，只接着提交剩下的行。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>设备名单导入：{{ filename }}</h2>
+<h3>预检结果</h3><p><b>{{ summary_text }}</b>{% if error_count > 0 %}　<a href="/devices/import/{{ batch_id }}/errors.xlsx">下载错误行（Excel，带原因）</a>{% endif %}</p>
+{% if committable %}<form method="post" action="/devices/import/{{ batch_id }}/commit"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button>确认提交</button> <span class="muted">只提交「新增」「更新」行；错误行不提交，修正 Excel 后重新上传。</span></form>{% endif %}
+{% if resumable %}<form method="post" action="/devices/import/{{ batch_id }}/commit"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<button>继续提交</button> <span class="muted">上次提交中途被打断：已处理的行不会重做，只接着提交剩下的行。</span></form>{% endif %}
+<table style="margin-top:10px"><tr><th>行</th><th>编号</th><th>动作</th><th>字段变化（字段：原值 → 新值）</th><th>已忽略</th><th>说明 / 错误</th></tr>
+{% for r in rows %}<tr><td>{{ r.line }}</td><td>{{ r.code }}</td><td{% if r.action == '错误' %} class="red"{% endif %}>{{ r.action }}</td>
+<td>{% for c in r.changes %}{{ c[0] }}：{{ c[1] }} → {{ c[2] }}<br>{% endfor %}</td><td class="muted">{{ r.ignored|join('；') }}</td>
+<td>{% if r.error %}<span class="red">{{ r.error }}</span>{% endif %}{{ r.notes|join('；') }}</td></tr>{% endfor %}</table></div>
+{% if results is not none %}<div class="card"><h3>{% if in_progress %}已处理的行（提交未完成）{% else %}提交结果（逐行）{% endif %}</h3>
+<table><tr><th>行</th><th>编号</th><th>结果</th><th>说明</th></tr>
+{% for r in results %}<tr><td>{{ r.line }}</td><td>{{ r.code }}</td><td>{% if r.ok %}<span class="green">成功</span>{% else %}<span class="red">失败</span>{% endif %}</td><td>{{ r.text }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">{% if in_progress %}还没有处理完的行。{% else %}没有需要新增或更新的行（名单与现有档案一致）。{% endif %}</td></tr>{% endfor %}</table>
+<p><a href="/devices">回到设备名单</a></p></div>{% endif %}
+{% endblock %}

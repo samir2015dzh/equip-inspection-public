@@ -1,0 +1,12 @@
+flask==3.1.0
+openpyxl==3.1.5
+pillow==12.0.0
+# HEIC/HEIF 照片解码（工单 #8 第 5 条：苹果手机默认格式）；没装时照片仍照收原样落盘，只是标「格式待人工核查」
+pillow-heif==1.1.1
+qrcode==8.0
+cryptography==46.0.3
+tzdata==2026.6
+# 二维码标签 PDF（工单 #6）：纯 Python，自带 PDF 标准中文 CID 字体支持，生成环境不需要装中文字体
+reportlab==4.4.4
+# 多进程 WSGI 服务器：docker-compose 里跑采集端与主系统用（只支持类 Unix；Windows 开发机用 Flask 自带服务器，不装）
+gunicorn==23.0.0; sys_platform != "win32"

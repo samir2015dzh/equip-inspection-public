@@ -1,0 +1,15 @@
+{# 设备停用（报废）确认页（#4 第 8 条）：只许停用、不许物理删除——档案与全部历史记录保留；二维码令牌立即作废、不再下发采集端。
+   未关闭的异常事件按设备员的选择处置（#4 第 6 条③）。停用是终态，误停用由管理员在设备详情页恢复（#11 第 7 条，恢复时重发令牌）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>停用（报废）设备：{{ device.code }} {{ device.name }}</h2>
+<ul><li>自停用日起按「报废」免检，不再要求点检、不进漏检名单；档案、点检记录、异常事件、留痕全部保留可查。</li>
+<li>二维码令牌立即作废；采集端收到新配置后，旧标签扫码提示「设备已停用」，提交不会入账。</li>
+<li>同编号以后可以给新设备复用（新旧档案完全隔离，#11 第 5 条）。误停用请联系管理员在设备详情页「恢复在用」（会重新发令牌、打新标签）。</li></ul>
+<form method="post" action="/devices/{{ device.id }}/retire"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>停用日 <input type="date" name="first_day" value="{{ today }}">　原因 <input name="reason" size="40" placeholder="如：设备报废拆除" required></p>
+{% if open_events %}<p class="orange">这台设备还有 {{ open_events }} 条进行中的异常事件：
+<label><input type="radio" name="open_events" value="close" checked> 随停用关闭（时长算到停用时刻）</label>
+<label><input type="radio" name="open_events" value="keep"> 保持进行中（留待人工确认）</label></p>{% endif %}
+<p>确认：请再输一遍设备编号 <input name="confirm_code" size="16" autocomplete="off"></p>
+<button class="danger">确认停用</button>　<a href="/devices/{{ device.id }}">取消，回到设备详情</a></form></div>
+{% endblock %}

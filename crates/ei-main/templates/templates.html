@@ -1,0 +1,21 @@
+{# 点检模板（业务规格 第 1 条；#10）：上传 Excel 模板 → 识别表头、点检项、标准/方法，逐项推断填法 → 生成草稿，
+   进核对编辑页逐项核对（右侧手机预览）后才发布为新版本（#10 第 6 条）；「修改」以现行版本为底起草；「历史版本」只读可查。
+   记录固化提交时的模板版本，事后改模板不重算历史（#10 第 2 条）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>点检模板</h2>
+<table><tr><th>模板</th><th>现行版本</th><th>绑定设备</th><th>建立时间</th><th></th></tr>
+{% for r in rows %}<tr><td>{{ r.name }}</td><td>v{{ r.current_version }}</td><td>{{ r.device_count }} 台</td><td class="muted">{{ r.created_at|t }}</td>
+<td><a href="/templates/{{ r.id }}/versions">历史版本与点检项</a>
+{% if can.manage_templates and r.current_version %}｜<form method="post" action="/templates/{{ r.id }}/edit" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>修改（以现行版本起草）</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">还没有模板。</td></tr>{% endfor %}</table></div>
+{% if drafts %}<div class="card"><h3>待核对的草稿（尚未生效）</h3>
+<table><tr><th>草稿</th><th>模板</th><th>来源</th><th>起草人</th><th>起草时间</th></tr>
+{% for d in drafts %}<tr><td><a href="/templates/drafts/{{ d.id }}">#{{ d.id }} 去核对</a></td><td>{{ d.template_name }}</td><td>{{ d.source }}{% if d.source_file %}（{{ d.source_file }}）{% endif %}</td>
+<td>{{ d.created_by }}</td><td class="muted">{{ d.created_at|t }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if can.manage_templates %}<div class="card"><h3>导入 Excel 模板</h3>
+<p class="muted">上传后<b>不会立即生效</b>：先进核对编辑页逐项核对填法、范围开闭、是否必填与排序（右侧有手机端预览），确认后发布为新版本。
+同名模板再次导入按点检项目名称对位（同名项沿用原编号，历史记录对得上），发布后成为该模板的下一版；历史记录按各自固化的版本显示，不重算。
+模板没有「必填」列时一律不必填，在核对页逐项勾定。只有日检项，模板里每一项都是每班要填的项（第 10 条）。</p>
+<form method="post" action="/templates/upload" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="file" name="file" accept=".xlsx" required> <button>上传并解析</button></form></div>{% endif %}
+{% endblock %}

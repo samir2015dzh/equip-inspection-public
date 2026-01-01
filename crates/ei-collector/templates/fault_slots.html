@@ -1,0 +1,10 @@
+{# 某项的故障照上传位（#12 第 6 条：1–3 张，填表页与补充上报页共用；交互脚本在 fault_photos.html）。
+   需要变量 item_id、photo_label、fault_slots（[1, 2, 3]）；上传项名：第 1 张 fault_<项>，第 2、3 张 fault_<项>_2 / _3。 #}
+<div class="fault-photos" data-fault-photos>
+<div class="muted">{{ photo_label }}（异常时可拍 1–3 张，点缩略图下的「删除这张」可去掉单张）</div>
+{% for slot in fault_slots %}<div class="fault-slot" data-slot{% if not loop.first %} hidden{% endif %}>
+<label class="photo-pick system-pick" style="display:block;border:2px dashed #1565c0;border-radius:10px;padding:.6rem;margin-top:6px;color:#1565c0;text-align:center;min-height:3rem;box-sizing:border-box">📷 第 {{ slot }} 张<input type="file" name="fault_{{ item_id }}{% if slot > 1 %}_{{ slot }}{% endif %}" accept="image/*" style="width:100%;font-size:.875rem"></label>
+{% if in_page_camera %}<button type="button" class="inpage-cam" data-target="fault_{{ item_id }}{% if slot > 1 %}_{{ slot }}{% endif %}">📷 网页内直拍第 {{ slot }} 张</button>{% endif %}
+<div class="thumb" hidden style="margin-top:6px"><img alt="故障照预览"><button type="button" class="plain small remove-photo">删除这张</button></div>
+</div>{% endfor %}
+</div>
