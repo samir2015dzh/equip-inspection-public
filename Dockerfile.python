@@ -1,0 +1,22 @@
+# 【Python 参照实现的镜像，#18 起封存】Rust 版镜像见 Dockerfile；本文件只被 docker-compose.python.yml 引用。
+# 设备点检原型镜像：采集端、主系统、摆渡、种子共用一个镜像，由 docker-compose 指定各自的启动命令。
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY common ./common
+COPY collector ./collector
+COPY main ./main
+COPY ferry ./ferry
+COPY seed ./seed
+COPY sample ./sample
+COPY scripts ./scripts
+# 不以 root 运行；数据、摆渡与备份目录预先建好并归属运行用户，命名卷首次挂载时继承这个属主
+# （备份目录 /backup 见工单 #7；换成部署方的备份存储时，挂载点同样要让 uid 10001 可写）
+RUN useradd --create-home --uid 10001 app \
+    && mkdir -p /data/main /data/collector /bus /backup \
+    && chown -R app:app /data /bus /backup
+USER app
+# PYTHONPATH 指向仓库根，各组件用 python -m <包>.<模块> 启动；班次判定用代码里的显式时区，与容器时区无关
+ENV PYTHONPATH=/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+CMD ["python", "-c", "print('请在 docker-compose.yml 里为每个服务指定启动命令')"]

@@ -1,0 +1,24 @@
+{# 点检月矩阵（需求§1、§5、§10；工单 #10 第 3 条）：行=点检月内涉及过的点检项并集，灰底「无」=当时无此项；
+   三班呈现版式可切换（每天 3 子列 / 按班次分表 / 单格拼接），定版前默认每天 3 子列，数据结构见 main/reporting.py。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>点检月矩阵：{{ device.code }} {{ device.name }}</h3>
+<form method="get">设备 <select name="device">{% for d in devices %}<option value="{{ d.id }}" {% if d.id==device.id %}selected{% endif %}>{{ d.code }} {{ d.name }}</option>{% endfor %}</select>
+点检月内任意日期 <input type="date" name="date" value="{{ anchor }}">
+三班版式 <select name="layout">{% for key, label in layouts.items() %}<option value="{{ key }}" {% if key==layout %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<button>查看</button>
+<a href="{{ url_for('monitoring.matrix', device=device.id, date=previous_anchor, layout=layout) }}">上一点检月</a>
+<a href="{{ url_for('monitoring.matrix', device=device.id, date=next_anchor, layout=layout) }}">下一点检月</a>
+｜ <a href="{{ url_for('monitoring.matrix_export', date=anchor, layout=layout) }}">导出本点检月 Excel（本账号范围内全部设备，按当前版式）</a></form>
+<p>点检月：{{ matrix.month.label }}｜本月 {{ matrix.modified_shift_count }} 个班次被修改过（格内带 *，点格子看修改历史）</p>
+<p class="muted">{{ matrix.versions_note }}｜格内结论读记录固化的判定结果，事后改模板不会改变历史格子。</p>
+<p class="muted">{{ legend }}</p>
+<p class="flash warn">三班在矩阵中的呈现版式待真实模板到手后与项目方定版（工单 #10 第 3 条），当前默认「每天 3 子列」，可在上方切换对比。</p>
+{% for table in tables %}<h4>{{ table.title }}</h4>
+<div style="overflow-x:auto"><table>
+{% set width = table.groups[0]['keys']|length if table.groups else 1 %}
+<tr><th {% if width > 1 %}rowspan="2"{% endif %}>点检项</th>{% for group in table.groups %}<th {% if width > 1 %}colspan="{{ width }}"{% endif %}>{{ group.day.day }}</th>{% endfor %}</tr>
+{% if width > 1 %}<tr>{% for group in table.groups %}{% for key in group['keys'] %}<th class="muted">{{ shift_name(key)[0] }}</th>{% endfor %}{% endfor %}</tr>{% endif %}
+{% for row in table.rows %}<tr><td style="white-space:nowrap">{{ row.item_name }}</td>
+{% for cell in row.cells %}<td class="{% if cell['style'] %}cell-{{ cell['style'] }}{% endif %}" style="white-space:nowrap"{% if cell['title'] %} title="{{ cell['title'] }}"{% endif %}>
+{% if cell['submission_id'] %}<a href="{{ url_for('review.submission_detail', submission_id=cell['submission_id']) }}">{{ cell['text'] }}</a>{% else %}{{ cell['text'] }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</table></div>{% endfor %}</div>{% endblock %}

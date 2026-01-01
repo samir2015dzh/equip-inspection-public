@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>班组</h3><p class="muted">班组只是分组管理与统计维度：不维护成员名单、不限制填写权限。</p>
+<table><tr><th>班组</th><th>事业部</th><th>班组长</th><th>设备数</th></tr>
+{% for t in rows %}<tr><td>{{ t.name }}</td><td>{{ t.division }}</td><td>{{ t.leader or '' }}</td><td><a href="{{ url_for('admin.devices', team=t.name) }}">{{ t.device_count }}</a></td></tr>{% endfor %}</table></div>
+{% if can('manage_teams') %}<div class="card"><h3>新建班组</h3><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+名称 <input name="name" required> 事业部 {% if scope_divisions() and scope_divisions()|length == 1 %}<b>{{ scope_divisions()[0] }}</b>{% elif scope_divisions() %}<select name="division">{% for d in scope_divisions() %}<option>{{ d }}</option>{% endfor %}</select>{% else %}<input name="division" required>{% endif %}
+班组长（选填） <input name="leader"> <button>新建</button></form>
+<p class="muted">设备归属班组在「设备名单 → 批量设置」里操作。</p></div>{% endif %}{% endblock %}

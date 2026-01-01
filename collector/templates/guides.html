@@ -1,0 +1,60 @@
+{# 引导层（填表页、设备状态页共用；放在页面末尾）。两样东西，都只引导、不强制，可关掉照常填写：
+   1. 微信内置浏览器引导（工单 #12 第 13 条，项目方 2026-12-11 定）：检测到微信内置浏览器（UA 含 MicroMessenger）时，
+      顶部出遮罩，箭头指向右上角「···」，教操作者选「在浏览器打开」，理由写明「浏览器里拍照和填写更稳定」。
+      关掉后本机记住，WECHAT_TIP_REPEAT_DAYS 天内不再弹（间隔长了再提示一次）；复制链接只作遮罩里的备用说明，不作主路径。
+      微信里继续填也不怕：草稿暂存兜底已在工单 #9（误关、被杀后台重扫可恢复）。
+   2. 零培训 3 步引导卡（工单 #12 第 12 条）：只在填表页、且这部手机从没提交成功过（本机无提交记录）时自动弹出；
+      可跳过，跳过或看完都记下「以后不再弹」。提交成功的收据页也会记下（submitted.html）。
+   两个都要弹时先弹微信引导，关掉后再弹 3 步引导卡，不叠在一起。
+   变量：show_first_guide（为真才可能弹 3 步引导卡，只有填表页传）。 #}
+<div class="modal" id="wechat-guide" hidden style="align-items:flex-start;padding-top:0">
+<div style="position:absolute;top:6px;right:14px;color:#fff;font-size:3rem;line-height:1;font-weight:bold" aria-hidden="true">↗</div>
+<div class="card" style="margin-top:4.5rem">
+<h2>建议用手机浏览器打开</h2>
+<p><b>浏览器里拍照和填写更稳定</b>：在微信里拍照时，页面容易被手机系统关掉、要重扫。</p>
+<p><span class="step">1</span>点右上角 <b style="font-size:1.25rem">「···」</b></p>
+<p><span class="step">2</span>选 <b>「在浏览器打开」</b></p>
+<button type="button" id="wechat-guide-close">我知道了，先在微信里继续填</button>
+<p class="muted">在微信里继续填也可以：填写内容和照片会暂存在这部手机上，误关了重扫同一个码就能恢复。<br>
+找不到「在浏览器打开」时（备用办法）：点「···」→「复制链接」，打开手机自带的浏览器，把链接粘贴到地址栏。</p>
+</div></div>
+
+{% if show_first_guide %}<div class="modal" id="first-guide" hidden>
+<div class="card"><h2>第一次用？3 步填完点检</h2>
+<div style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><div style="font-size:2.2rem" aria-hidden="true">📷</div>
+<div><span class="step">1</span><b>选班次、拍铭牌</b><br><span class="muted">先确认顶部蓝条上的设备编号是不是眼前这台，再拍设备铭牌（标识牌）。</span></div></div>
+<div style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><div style="font-size:2.2rem" aria-hidden="true">✅</div>
+<div><span class="step">2</span><b>逐项点「正常 / 异常」</b><br><span class="muted">没问题的可点每组底部的「本组全部正常」；数值项填实测值；异常的写一句情况、拍故障照。</span></div></div>
+<div style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><div style="font-size:2.2rem" aria-hidden="true">✍️</div>
+<div><span class="step">3</span><b>签名、提交</b><br><span class="muted">签上自己的名字，点「提交点检表」，看到「✔ 提交成功」就完成了。</span></div></div>
+<button type="button" id="first-guide-ok">知道了，开始填</button>
+<button type="button" class="plain" id="first-guide-skip">跳过，以后不再显示</button>
+</div></div>{% endif %}
+<script>
+(function(){
+  var WECHAT_TIP_REPEAT_DAYS=7;   // 微信引导关掉后多少天内不再弹（间隔长了再提示一次）
+  var store=null;try{store=window.localStorage;store.getItem('x');}catch(ignored){store=null;}
+  function get(key){try{return store?store.getItem(key):null;}catch(ignored){return null;}}
+  function set(key,value){try{if(store)store.setItem(key,value);}catch(ignored){}}
+  var queue=[];
+  function next(){var show=queue.shift();if(show)show();}
+  // ---- 1. 微信内置浏览器引导
+  var wechat=document.getElementById('wechat-guide');
+  var inWechat=/MicroMessenger/i.test(navigator.userAgent||'');
+  var closedAt=Number(get('wechat_tip_closed_at')||0);
+  if(wechat&&inWechat&&(!closedAt||Date.now()-closedAt>WECHAT_TIP_REPEAT_DAYS*86400000)){
+    queue.push(function(){wechat.hidden=false;});
+    document.getElementById('wechat-guide-close').addEventListener('click',function(){
+      wechat.hidden=true;set('wechat_tip_closed_at',String(Date.now()));next();});
+  }
+  // ---- 2. 零培训 3 步引导卡：本机没提交成功过、也没看过/跳过引导时才弹
+  var guide=document.getElementById('first-guide');
+  if(guide&&!get('first_submit_done')&&!get('first_guide_seen')){
+    queue.push(function(){guide.hidden=false;});
+    function done(){guide.hidden=true;set('first_guide_seen','1');next();}
+    document.getElementById('first-guide-ok').addEventListener('click',done);
+    document.getElementById('first-guide-skip').addEventListener('click',done);
+  }
+  next();
+})();
+</script>

@@ -1,0 +1,40 @@
+{# 故障照 1–3 张（工单 #12 第 6 条，填表页与补充上报页共用的宏）：
+   - 三个上传位 fault_<项>、fault_<项>_2、fault_<项>_3；先只露第 1 个，前一个有照片才露下一个；
+   - 选好后显示缩略图（本机预览，不上传），每张可单独删（清空该上传位，草稿里的那张一并删掉）；
+   - 照片随草稿暂存在本机（draft_store.html），误关重扫可恢复。
+   脚本在本文件末尾的 fault_photo_script()，页面里 include 一次即可。 #}
+{% macro fault_photo_slots(item_id, label="故障照片") %}
+<div class="fault-photos" data-fault-photos>
+<div class="muted">{{ label }}（异常时可拍 1–3 张，点缩略图下的「删除」可去掉单张）</div>
+{% for name in fault_slot_names(item_id) %}<div class="fault-slot" data-slot{% if not loop.first %} hidden{% endif %}>
+<label class="photo-pick system-pick" style="display:block;border:2px dashed #1565c0;border-radius:10px;padding:.6rem;margin-top:6px;color:#1565c0;text-align:center">📷 第 {{ loop.index }} 张<input type="file" name="{{ name }}" accept="image/*" style="width:100%;font-size:.875rem"></label>
+{% if in_page_camera %}<button type="button" class="inpage-cam" data-target="{{ name }}">📷 网页内直拍第 {{ loop.index }} 张</button>{% endif %}
+<div class="thumb" hidden style="margin-top:6px"><img alt="故障照预览" style="max-width:9rem;max-height:9rem;border-radius:8px;border:1px solid #ccc;display:block">
+<button type="button" class="plain small remove-photo">删除这张</button></div>
+</div>{% endfor %}
+</div>
+{% endmacro %}
+{% macro fault_photo_script() %}
+<script>
+(function(){
+  function refresh(group){
+    var slots=group.querySelectorAll('[data-slot]'),showNext=true;
+    Array.prototype.forEach.call(slots,function(slot,index){
+      var input=slot.querySelector('input[type=file]'),has=input.files&&input.files.length;
+      slot.hidden=!(index===0||showNext||has);showNext=!!has;   // 有照片的位永远露出来（删了前一张也看得到、删得掉）
+      var thumb=slot.querySelector('.thumb'),img=thumb.querySelector('img'),pick=slot.querySelector('.photo-pick');
+      if(img.dataset.url){URL.revokeObjectURL(img.dataset.url);delete img.dataset.url;}
+      if(has&&window.URL&&URL.createObjectURL){img.dataset.url=URL.createObjectURL(input.files[0]);img.src=img.dataset.url;}
+      thumb.hidden=!has;pick.style.borderStyle=has?'solid':'dashed';});
+  }
+  document.querySelectorAll('[data-fault-photos]').forEach(function(group){
+    group.addEventListener('change',function(e){if(e.target.type==='file')refresh(group);});
+    group.addEventListener('click',function(e){
+      if(!e.target.classList.contains('remove-photo'))return;
+      var input=e.target.closest('[data-slot]').querySelector('input[type=file]');
+      input.value='';input.dispatchEvent(new Event('change',{bubbles:true}));});   // change 让草稿把这张一并删掉
+    refresh(group);
+  });
+})();
+</script>
+{% endmacro %}

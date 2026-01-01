@@ -1,0 +1,15 @@
+{# 摆渡导入（#8）：包级流水（导入/部分导入/重复/拒收/心跳）与包内逐条结果（submission_uuid 强幂等：重复只记不入账）；
+   链路状态来自采集端心跳（#8 第 4 条）；配置包平时按内容变化自动下发，这里可手动重发。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>摆渡导入</h2>
+<p>链路状态：<b class="{% if link.state == 'down' %}red{% elif link.state == 'ok' %}green{% endif %}">{{ link.text }}</b>
+{% if link_detail %}<br><span class="muted">水位线（此前于采集端收妥的记录都已送出）：{{ link_detail.watermark|t }}；采集端发出最近心跳：{{ link_detail.collector_sent_at|t }}</span>{% endif %}</p>
+{% if can.publish_config %}<form method="post" action="/config/publish"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="secondary">立即重发采集端配置包</button>
+<span class="muted">最近发出：{% for p in publications[:3] %}{{ p.published_at|t }} {% endfor %}</span></form>{% endif %}</div>
+<div class="card"><h3>包级流水</h3><table><tr><th>时间</th><th>文件</th><th>种类</th><th>结果</th><th>说明</th></tr>
+{% for p in packages %}<tr><td>{{ p.imported_at|t }}</td><td class="muted">{{ p.filename }}</td><td>{{ p.kind }}</td><td class="{% if p.result == '拒收' %}red{% endif %}">{{ p.result }}</td><td>{{ p.detail }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">还没有导入过摆渡包。</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>包内逐条结果</h3><table><tr><th>时间</th><th>记录编号</th><th>种类</th><th>结果</th><th>说明</th></tr>
+{% for r in records %}<tr><td>{{ r.created_at|t }}</td><td class="muted">{{ r.submission_uuid }}</td><td>{{ r.record_kind }}</td>
+<td class="{% if r.result in ['拒收', '拦截'] %}red{% endif %}">{{ r.result }}{% if r.out_of_order %} <span class="tag">乱序晚到</span>{% endif %}</td><td>{{ r.detail }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

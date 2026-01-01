@@ -1,0 +1,69 @@
+{# 收据页：只有本机已落库（照片已落盘到暂存区）的提交才能打开本页，所以这里的「提交成功」是真的收妥了（#2）。
+   显示完整归属标签与时效（业务规格 第 6 条、Q7）；说明修改仅限本机（#9 第 2 条）。页面脚本：收妥后清掉本机草稿（#9 第 3 条）。
+   #12 第 5 条连扫链路（沿用 Python 版 submitted.html）：
+   - 底部大号「继续扫下一台」：手机浏览器支持网页扫码（BarcodeDetector + 摄像头，需 HTTPS）时直接在本页开摄像头扫，
+     只认本系统的设备码（同一网站下的 /f/<令牌>），扫到就跳过去；不支持时（含微信内置浏览器）给一句明确指引「用微信或相机的扫一扫对准下一台」；
+   - 正反馈「本班这部手机已完成 N 台」：按这部手机本班收妥的设备去重计数，存在手机浏览器里（服务器不按人计数，业务规格 第 3 条不绑人）。
+   #12 第 12 条：提交成功即记下「本机已有提交」，之后不再弹 3 步引导卡。 #}
+{% extends "base.html" %}{% block body %}
+{% include "device_bar.html" %}
+<div class="card"><div class="ok"><h2>✔ 提交成功</h2><p style="margin:4px 0">服务器已完整收到并保存本次填写内容和照片，可以离开本页。</p></div>
+<p class="belong">{{ belong_label }}</p>
+<p>{{ device.name }}（{{ device.code }}）｜第 {{ version }} 版｜{{ timing_text }}</p>
+<p class="muted">服务器收到时间 {{ received_text }}</p>
+{% if trial %}<div class="warn"><b>临时试车点检已提交</b>：这条记录会标黄，并通知设备员确认这台设备是否恢复在用。</div>{% endif %}
+{% if timing in ['late', 'after_shift'] %}<div class="warn">本次记为「{{ timing_text }}」，照常记录、只标注不标红。</div>{% endif %}
+{% if timing == 'early' %}<div class="warn">本次记为「提前填写」：计入所选班次的完成情况，只标注不标红。</div>{% endif %}
+{% if abnormal_names %}<div class="warn">本次有 {{ abnormal_names|length }} 项异常：{{ abnormal_names|join('、') }}。{% if auto_abnormal %}其中「{{ auto_abnormal|join('、') }}」实测值超出正常范围，已自动判为异常。{% endif %}</div>{% endif %}
+<p class="muted">{% if packaged %}数据已加密打包，等待摆渡送入内网主系统。{% else %}数据已收妥，正在排队加密打包，随后经摆渡送入内网主系统；这一步由服务器自动完成，不需要再操作。{% endif %}
+{{ edit_until }} 前扫码选同一班次可继续修改{% if edit_bound %}（<b>仅限本机</b>：只有这部手机、这个浏览器能改；换手机或清了浏览器数据后{% if supplement_enabled %}只能追加异常补充上报{% else %}就不能再改了{% endif %}）{% endif %}；之后如发现填错，请联系设备员在后台更正。</p></div>
+<div class="card" style="text-align:center" id="receipt-next" data-shift="{{ shift_value }}" data-code="{{ device.code }}" data-token="{{ token }}">
+<p class="belong" id="done-count">本班这部手机已完成 <span id="done-number">1</span> 台</p>
+<button type="button" id="scan-next" class="big">📷 继续扫下一台</button>
+<div class="warn" id="scan-tip" hidden style="text-align:left">请关掉本页，用<b>微信「扫一扫」</b>或<b>手机相机</b>对准下一台设备上的二维码。</div>
+<p class="muted"><a href="/f/{{ token }}">返回本台点检表</a>｜<a href="/f/{{ token }}/history">本班已填内容与本机状态</a></p></div>
+<div class="modal" id="scanner" hidden><div class="card"><video id="scan-video" autoplay playsinline muted style="width:100%;border-radius:8px;background:#000"></video>
+<p class="muted" id="scan-status">把下一台设备的二维码放进画面里…</p><button type="button" class="plain" id="scan-cancel">取消</button></div></div>
+<script>
+(function(){
+  var SCAN_INTERVAL_MS=300,SCAN_RETRY_MS=500;   // 识别间隔：够快又不把手机算力吃满；识别出错时稍等再试
+  var config=document.getElementById('receipt-next').dataset;
+  var store=null;try{store=window.localStorage;store.getItem('x');}catch(ignored){store=null;}
+  // ---- 收妥：清掉本机草稿（#9 第 3 条）
+  try{if(store)Object.keys(store).forEach(function(k){if(k.indexOf('draft:'+config.token+':')===0)store.removeItem(k);});
+    if(window.indexedDB){var r=indexedDB.open('ei-drafts',1);r.onsuccess=function(){try{r.result.transaction('files','readwrite').objectStore('files').delete(config.token+':fill:'+config.shift);}catch(e){}};}}catch(e){}
+  // ---- 本班已完成 N 台（按这部手机本班收妥的设备去重；其他班次的计数顺手清掉，只留本班）
+  if(store){try{
+    store.setItem('first_submit_done','1');   // 第 12 条：本机有提交记录了，以后不再弹 3 步引导卡
+    var key='done:'+config.shift,done=JSON.parse(store.getItem(key)||'[]');
+    if(done.indexOf(config.code)<0)done.push(config.code);store.setItem(key,JSON.stringify(done));
+    for(var i=store.length-1;i>=0;i--){var k=store.key(i);if(k&&k.indexOf('done:')===0&&k!==key)store.removeItem(k);}
+    document.getElementById('done-number').textContent=String(done.length);
+  }catch(ignored){}}
+  // ---- 继续扫下一台
+  var button=document.getElementById('scan-next'),tip=document.getElementById('scan-tip');
+  var canScan=('BarcodeDetector' in window)&&navigator.mediaDevices&&navigator.mediaDevices.getUserMedia;
+  function showTip(){tip.hidden=false;tip.scrollIntoView({block:'center'});}
+  button.addEventListener('click',function(){
+    if(!canScan){showTip();return;}
+    var modal=document.getElementById('scanner'),video=document.getElementById('scan-video'),status=document.getElementById('scan-status');
+    var stream=null,stopped=false,detector;
+    try{detector=new BarcodeDetector({formats:['qr_code']});}catch(ignored){showTip();return;}
+    function stop(){stopped=true;if(stream)stream.getTracks().forEach(function(t){t.stop();});modal.hidden=true;}
+    document.getElementById('scan-cancel').onclick=stop;
+    navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false}).then(function(s){
+      stream=s;video.srcObject=s;modal.hidden=false;
+      (function loop(){if(stopped)return;
+        detector.detect(video).then(function(codes){
+          for(var j=0;j<codes.length;j++){
+            // 只认本系统的设备码（同一网站下的 /f/<令牌>），扫到别的二维码不跳转
+            try{var url=new URL(codes[j].rawValue,location.href);
+              if(url.origin===location.origin&&/^\/f\/[^\/]+$/.test(url.pathname)){status.textContent='已扫到，正在打开…';stop();
+                location.href=url.pathname;return;}}catch(ignored){}
+            status.textContent='这不是本系统的设备二维码，请对准设备上的点检二维码。';}
+          setTimeout(loop,SCAN_INTERVAL_MS);}).catch(function(){setTimeout(loop,SCAN_RETRY_MS);});})();
+    }).catch(function(){showTip();});
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,13 @@
+{# 打开页面就要先过滑块时显示的页面（工单 #9 第 1 条）：通过后回到原来要打开的地址。 #}
+{% extends "base.html" %}{% block body %}<div class="card"><h2>请先完成验证</h2><p>{{ message }}</p>
+<noscript><div class="error">验证需要浏览器开启脚本（JavaScript）。请换用手机自带浏览器扫码。</div></noscript>
+<p><button type="button" id="slider-start">开始验证</button></p></div>
+{% include "slider_widget.html" %}
+<script>
+(function(){
+  var target={{ continue_url|tojson }};
+  if(target.charAt(0)!=='/'||target.charAt(1)==='/')target='/';   // 只回本站地址
+  function start(){openSlider(function(){location.href=target;});}
+  document.getElementById('slider-start').addEventListener('click',start);start();
+})();
+</script>{% endblock %}

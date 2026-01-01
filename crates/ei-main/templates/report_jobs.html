@@ -1,0 +1,23 @@
+{# 报表任务（#43 第 5 条：矩阵导出、标签 PDF、补出汇总包、名单导入确认在后台报表车道做）：单件任务页看进度、下载或看结论；
+   列表页是本人最近发起的任务。没做完时每 3 秒自动刷新。下载先记导出审计（#11 第 1 条）。 #}
+{% extends "base.html" %}{% block title %}报表任务{% endblock %}{% block body %}
+{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}
+{% if job %}
+<div class="card" data-report-job="{{ job.task_id }}"><h2>{{ job.title }}</h2>
+<p class="{{ job.state_class }}"><b>{{ job.state_text }}</b>{% if busy %}<span class="muted">　本页每 3 秒自动刷新</span>{% endif %}</p>
+{% if busy and job.progress_total %}<p>进度：{{ job.progress_done }} / {{ job.progress_total }}{% if job.progress_note %}　{{ job.progress_note }}{% endif %}</p>{% endif %}
+{% if job.summary %}<p>{{ job.summary }}</p>{% endif %}
+{% if job.has_file %}<p><a href="/report-jobs/{{ job.task_id }}/download"><b>下载 {{ job.file_name }}</b></a>{% if job.file_size_kb %}<span class="muted">（约 {{ job.file_size_kb }} KB）</span>{% endif %}
+<br><span class="muted">结果文件保留 {{ keep_hours }} 小时，过期请重新发起；每次下载都记导出审计。</span></p>{% endif %}
+<p class="muted">发起：{{ job.requested_at|t }}{% if job.finished_at %}　结束：{{ job.finished_at|t }}{% endif %}</p>
+<p>{% if job.back %}<a href="{{ job.back }}">{{ job.back_label or "返回" }}</a>　{% endif %}<a href="/report-jobs">我的报表任务</a></p></div>
+{% else %}
+<div class="card"><h2>我的报表任务</h2>
+<p class="muted">矩阵导出、标签打印、补出汇总包、名单导入确认在后台排队做，做完在这里下载或看结论（保留 {{ keep_hours }} 小时）。</p>
+<table><tr><th>编号</th><th>任务</th><th>发起</th><th>状态</th><th>结果</th></tr>
+{% for j in jobs %}<tr><td><a href="/report-jobs/{{ j.task_id }}">{{ j.task_id }}</a></td><td>{{ j.title }}</td><td class="muted">{{ j.requested_at|t }}</td>
+<td class="{{ j.state_class }}">{{ j.state_text }}</td>
+<td>{% if j.has_file %}<a href="/report-jobs/{{ j.task_id }}/download">{{ j.file_name }}</a>{% else %}{{ j.summary }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">还没有发起过报表任务。</td></tr>{% endfor %}</table></div>
+{% endif %}
+{% endblock %}

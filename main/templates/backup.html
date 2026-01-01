@@ -1,0 +1,63 @@
+{# 备份与恢复（仅管理员，工单 #7）：设置改完即生效；立即备份/校验/恢复只登记请求，由后台进程执行，本页在执行期间自动刷新显示进度。 #}
+{% extends "base.html" %}{% block title %}备份与恢复{% endblock %}
+{% block body %}
+{% if busy %}<meta http-equiv="refresh" content="5">{% endif %}
+{% if maintenance %}<div class="flash warn"><b>正在恢复：</b>{{ maintenance }}。恢复期间除本页外其他页面暂停使用。</div>{% endif %}
+{% if alert.alert %}<div class="flash error"><b>备份连续失败 {{ alert.consecutive_failures }} 次：</b>{{ alert.last_failure }}
+{% if alert.last_success_at %}（最近一次成功：{{ alert.last_success_at[:16] }}）{% else %}（还没有成功过的备份）{% endif %}</div>{% endif %}
+
+<div class="card"><h3>立即备份</h3>
+<form method="post" action="{{ url_for('backup.run_now') }}" class="inline">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<button {% if busy %}disabled{% endif %}>立即备份</button></form>
+<span class="muted">　定时备份：{{ settings.describe_schedule() }}{% if settings.enabled %}，下次 {{ next_slot.strftime('%Y-%m-%d %H:%M') }}{% endif %}。
+备份主库（点检数据、设备、模板、班组、账号与身份映射、审计）、照片指纹库、照片（原图与压缩副本，增量复制）、月汇总包、拦截区摆渡包与系统配置。</span>
+{% if requests %}<table style="margin-top:10px"><tr><th>请求</th><th>备份点</th><th>提交人</th><th>提交时间</th><th>状态</th><th>结果</th></tr>
+{% for row in requests[:8] %}<tr><td>{{ action_names[row.action] }}</td><td>{{ row.backup_id or '' }}</td><td>{{ row.requested_by }}</td>
+<td>{{ row.requested_at[:16] }}</td>
+<td class="{{ 'green' if row.state == 'done' else 'red' if row.state == 'failed' else 'orange' }}">{{ request_state_names[row.state] }}</td>
+<td>{{ row.result or '' }}</td></tr>{% endfor %}</table>{% endif %}
+</div>
+
+<div class="card"><h3>备份清单</h3>
+<table><tr><th>备份编号</th><th>时间</th><th>方式</th><th>大小</th><th>状态</th><th>校验</th><th>落点</th><th>操作</th></tr>
+{% for run in runs %}<tr><td>{{ run.id }}</td><td>{{ run.started_at[:16] }}</td><td>{{ trigger_names.get(run.trigger, run.trigger) }}{% if run.requested_by %}<br><span class="muted">{{ run.requested_by }}</span>{% endif %}</td>
+<td>{{ format_bytes(run.total_bytes) }}{% if run.new_bytes is not none %}<br><span class="muted">本次新写入 {{ format_bytes(run.new_bytes) }}</span>{% endif %}</td>
+<td class="{{ 'green' if run.state == 'ok' else 'red' if run.state in ('failed', 'missing') else 'orange' }}">{{ run_state_names.get(run.state, run.state) }}
+{% if run.state == 'failed' %}<br><span class="muted">{{ run.detail }}</span>{% endif %}</td>
+<td class="{{ 'green' if run.verify_state == '通过' else 'red' if run.verify_state == '不通过' else '' }}">{{ run.verify_state or '—' }}
+{% if run.verified_at %}<br><span class="muted">{{ run.verified_at[:16] }}</span>{% endif %}</td>
+<td>{{ run.location }}</td>
+<td>{% if run.state == 'ok' %}<a href="{{ url_for('backup.restore_confirm', backup_id=run.id) }}">恢复到此</a>
+<form method="post" action="{{ url_for('backup.verify', backup_id=run.id) }}" class="inline">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary" {% if busy %}disabled{% endif %}>完整校验</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">还没有备份</td></tr>{% endfor %}</table>
+<p class="muted">每个备份生成后自动校验（快照文件校验和、数据库完整性、照片齐全）；「完整校验」会把照片也逐个重算校验和，照片多时要几分钟到更久。
+成功与失败都记进「通知」页，连续失败 2 次在首页告警。</p></div>
+
+<div class="card"><h3>备份设置</h3>
+<form method="post" action="{{ url_for('backup.save_settings') }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p><label><input type="checkbox" name="enabled" value="1" {% if settings.enabled %}checked{% endif %}> 开启定时备份</label>　
+周期 <select name="frequency">{% for key, name in frequency_names.items() %}<option value="{{ key }}" {% if key == settings.frequency %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+（每周时选 <select name="weekday">{% for name in weekday_names %}<option value="{{ loop.index0 }}" {% if loop.index0 == settings.weekday %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>）
+时间 <input name="time" value="{{ settings.time_text }}" size="5" placeholder="02:00"></p>
+<p>备份点保留 <input name="retention_days" value="{{ settings.retention_days }}" size="3"> 天（{{ limits.retention[0] }}–{{ limits.retention[1] }}；最新一份成功的备份永不清理）　
+已导入摆渡包归档保留 <input name="archive_retention_days" value="{{ settings.archive_retention_days }}" size="3"> 天（{{ limits.archive[0] }}–{{ limits.archive[1] }}；恢复后靠它补回备份点之后从外网导入的数据{% if coverage_text %}，目前最早能补回到 {{ coverage_text }}{% endif %}）</p>
+<p>备份目录 <input name="backup_dir" value="{{ settings.configured_dir }}" size="50" placeholder="{{ default_dir }}">
+<span class="muted">留空用默认目录 {{ default_dir }}。目录放在哪种存储上（异机、RAID 等）由部署方决定；改目录后旧目录里的备份仍在清单里、可照常恢复。</span></p>
+<button>保存设置</button>
+{% if settings.updated_at %}<span class="muted">　上次修改：{{ settings.updated_by }} {{ settings.updated_at[:16] }}</span>{% endif %}
+</form></div>
+
+<div class="card"><h3>恢复记录</h3>
+{% if restores %}<table><tr><th>恢复到</th><th>操作人</th><th>开始</th><th>结束</th><th>状态</th><th>恢复前自动备份</th><th>摆渡包重放</th><th>说明</th></tr>
+{% for row in restores %}<tr><td>{{ row.backup_id }}<br><span class="muted">{{ (row.backup_started_at or '')[:16] }}</span></td><td>{{ row.requested_by }}</td>
+<td>{{ row.started_at[:16] }}</td><td>{{ (row.finished_at or '')[:16] }}</td>
+<td class="{{ 'green' if row.state == 'ok' else 'red' if row.state == 'failed' else 'orange' }}">{{ {'ok': '成功', 'failed': '失败', 'running': '进行中'}[row.state] }}</td>
+<td>{{ row.safety_backup_id or '—' }}</td>
+<td>{% if row.replay_candidates is not none %}重放 {{ row.replay_candidates }} 个包：新导入 {{ row.replay_imported }}、重复 {{ row.replay_duplicate }}、拒收 {{ row.replay_rejected }}、拦截 {{ row.replay_held }} 条<br>
+对账：应补回 {{ row.expected_replay }} 条，<span class="{{ 'red' if row.replay_missing else 'green' }}">未补回 {{ row.replay_missing }} 条</span>{% else %}—{% endif %}</td>
+<td class="muted">{{ row.detail or '' }}</td></tr>{% endfor %}</table>
+{% else %}<p class="muted">还没有恢复过</p>{% endif %}</div>
+{% endblock %}

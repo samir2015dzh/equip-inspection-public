@@ -1,0 +1,59 @@
+{# 自研滑块验证组件（#9 第 1 条，沿用 Python 版 slider_widget.html）：不引第三方验证码服务。
+   用法：页面脚本调 openSlider(通过后要做的事, 取消时要做的事)。弹出一个滑块框，向服务器现取一道题（缺口位置随机），
+   手指把圆块拖到缺口处松手，服务器核对落点与拖动轨迹，通过后服务器发一个短时有效的通过凭证（HttpOnly Cookie），
+   再执行「通过后要做的事」（填表页是自动重发刚才那次提交，内容和照片都不用重填）。
+   定位：滑块只抬高脚本批量滥用的成本，真正的硬约束是服务端令牌限流（见 guard.rs）。 #}
+<style>
+.slider-track{position:relative;height:3rem;background:#eceff1;border-radius:1.5rem;margin:14px 0;touch-action:none;user-select:none}
+.slider-gap{position:absolute;top:.25rem;height:2.5rem;border:2px dashed #c62828;border-radius:1.25rem;box-sizing:border-box;background:#fdecea}
+.slider-knob{position:absolute;top:0;left:0;width:3rem;height:3rem;border-radius:1.5rem;background:#1565c0;color:#fff;font-size:1.375rem;line-height:3rem;text-align:center;touch-action:none;cursor:grab}
+</style>
+<script>
+window.openSlider=function(onPassed,onCancel){
+  var modal=document.createElement('div');modal.className='modal';
+  modal.innerHTML='<div class="card"><h2>请完成滑块验证</h2>'+
+    '<p class="muted">把蓝色圆块拖到红色虚线框里再松手。这是防止脚本批量刷提交的验证，正常操作偶尔会遇到。</p>'+
+    '<div class="slider-track"><div class="slider-gap"></div><div class="slider-knob">→</div></div>'+
+    '<p class="slider-message muted">正在出题…</p>'+
+    '<a class="btn plain slider-cancel" href="#">取消</a></div>';
+  document.body.appendChild(modal);
+  var track=modal.querySelector('.slider-track'),gap=modal.querySelector('.slider-gap'),
+      knob=modal.querySelector('.slider-knob'),message=modal.querySelector('.slider-message');
+  var challenge=null,dragging=false,startX=0,startTime=0,trail=[],busy=false;
+  function travel(){return track.clientWidth-knob.offsetWidth;}   // 圆块能移动的距离；位置都按它的比例算
+  function say(css,text){message.className='slider-message '+css;message.textContent=text;}
+  function place(ratio){knob.style.left=(ratio*travel())+'px';}
+  function post(url,fields,done){
+    var request=new XMLHttpRequest();request.open('POST',url);
+    request.setRequestHeader('Content-Type','application/x-www-form-urlencoded');
+    request.onload=function(){var answer=null;try{answer=JSON.parse(request.responseText);}catch(ignored){}
+      done(answer||{ok:false,problem:'服务器出错（'+request.status+'），请稍后再试'});};
+    request.onerror=function(){done({ok:false,problem:'网络中断，请稍后再试'});};
+    request.send(Object.keys(fields).map(function(k){return k+'='+encodeURIComponent(fields[k]);}).join('&'));
+  }
+  function fetchChallenge(){
+    challenge=null;place(0);gap.style.display='none';
+    post('/guard/slider/challenge',{},function(answer){
+      if(!answer.ok){say('error',answer.problem);return;}
+      challenge=answer;gap.style.display='';gap.style.width=knob.offsetWidth+'px';
+      gap.style.left=(answer.target*travel())+'px';say('muted','把圆块拖到虚线框里松手');});
+  }
+  function ratioAt(clientX){return Math.min(Math.max((clientX-startX)/travel(),0),1);}
+  knob.addEventListener('pointerdown',function(e){
+    if(!challenge||busy)return;dragging=true;startX=e.clientX;startTime=Date.now();trail=[[0,0]];
+    knob.setPointerCapture(e.pointerId);e.preventDefault();});
+  knob.addEventListener('pointermove',function(e){
+    if(!dragging)return;var ratio=ratioAt(e.clientX);place(ratio);
+    trail.push([Date.now()-startTime,Math.round(ratio*10000)/10000]);});
+  knob.addEventListener('pointerup',function(e){
+    if(!dragging)return;dragging=false;busy=true;var ratio=ratioAt(e.clientX);place(ratio);
+    trail.push([Date.now()-startTime,Math.round(ratio*10000)/10000]);say('muted','正在核对…');
+    post('/guard/slider/verify',{challenge_id:challenge.challenge_id,position:ratio,trail:JSON.stringify(trail)},
+      function(answer){busy=false;
+        if(answer.ok){say('ok','验证通过，正在继续…');setTimeout(function(){modal.remove();onPassed();},300);return;}
+        say('error',answer.problem);place(0);if(answer.renew)fetchChallenge();});});
+  modal.querySelector('.slider-cancel').addEventListener('click',function(e){
+    e.preventDefault();modal.remove();if(onCancel)onCancel();});
+  fetchChallenge();
+};
+</script>

@@ -1,0 +1,315 @@
+# 设备点检电子化原型（#18 Rust 重写）：双服务模拟「外网采集 VM + 内网主系统 VM」，ferry 模拟网闸摆渡。
+# 形态与 Python 版不变（Python 参照部署见 docker-compose.python.yml，封存）：
+# 启动：docker compose up --build -d      冒烟：docker compose run --rm tester ei-smoke …（见 README「自验」）
+# 采集端 http://localhost:5001（操作者扫码即填，不经过任何认证）
+# 管理端 https://admin.equip-demo.example.com:8443/（经 Authelia 登录；本机演示需配 hosts，见 README）
+#
+# 管理端认证（#3）：gateway（nginx）+ authelia 只挡主系统管理端。主系统不对外映射端口，只在 admin 网络里
+# 由网关转发可达；采集端、摆渡在 default 网络，与 admin 网络不通——采集端全流程不受 Authelia 影响。
+# AUTH_GATEWAY_SECRET 是网关与主系统之间的共享口令（主系统只信带正确口令的身份头），全部为演示值，正式环境另行配置。
+#
+# 卷的划分模拟两台机器的隔离：采集端只挂 colldata，主系统只挂 maindata，两者只通过 bus 卷里的摆渡目录交换包。
+# FERRY_PASSPHRASE 是演示口令（演示级加密）；正式版换非对称混合加密 + 签名，随正式部署工单落地。
+#
+# 进程划分（任务队列车道口径，见 crates/ei-core/src/task_queue.rs）：
+#   网页服务（collector / main）只做收妥与查看，tokio 异步 + 阻塞库操作进线程池，慢速手机上传不占住整个进程；
+#   collector-worker：打包车道（每端只能一个，不要 scale）；
+#   main-worker：导入车道与照片车道各一个线程（照片处理再慢也不挡导入）+ 定时判定；
+#   main-backup-worker：备份车道独立进程（#19）：定时/立即备份、完整校验、恢复与摆渡包重放，重活不与导入/照片共用进程；
+#     只有它挂备份卷 mainbackup（/backup）。网页进程只登记请求、读备份操作库（数据目录里），不碰备份目录。
+# 对外只读 API（#5）：经网关 /api/v1/ 凭 API 令牌访问（不经 Authelia），见 docs/api.md。
+#
+# 主系统迁 PostgreSQL（#41 起，集成分支 pg-migration）：postgres 服务只在 maindb 网络里，采集端所在的 default 网络够不着。
+# #43 接线切换后主系统各进程（seed、main、main-worker、main-backup-worker）都只用 PostgreSQL，全部接入 maindb 网络；
+# 启动顺序：postgres 健康 → main-migrate 建表授权 → seed 种样例 → 其余主系统进程。
+# 账号分开：equip_migrator 建表授权（main pg migrate），equip_app 只读写数据，equip_monitor 只看运行状态（运维页「数据库健康」，#46）。
+# 口令全部为演示值，正式环境另行配置。服务器配置基线、WAL 归档、版本口径见 docs/postgres-ops.md（#46）。
+
+x-gateway-secret: &gateway-secret
+  AUTH_GATEWAY_SECRET: demo-only-gateway-secret-change-me
+
+x-ferry-env: &ferry-env
+  # 演示模式开关（#31 第 2 条）：compose 文件使用演示口令，显式标明演示模式才放行；正式部署不设此项并按 README「正式部署必换清单」替换全部口令
+  EI_DEMO_MODE: "1"
+  FERRY_PASSPHRASE: demo-only-ferry-passphrase-change-me
+  FERRY_OUTBOX: /bus/outbox
+  FERRY_INBOX: /bus/inbox
+  CONFIG_OUTBOX: /bus/config-outbox
+  CONFIG_INBOX: /bus/config-inbox
+
+x-main-env: &main-env
+  <<: [*ferry-env, *gateway-secret]
+  MAIN_DATA: /data/main
+  # 默认备份目录（#7：页面上填了目录以页面为准）。只有 main-backup-worker 挂了备份卷；放在公共环境里是为了
+  # 网页进程的备份页显示的默认目录与备份进程实际用的一致
+  MAIN_BACKUP_DIR: /backup/main
+  COLLECTOR_PUBLIC_URL: http://localhost:5001
+  AUTHELIA_LOGOUT_URL: https://auth.equip-demo.example.com:8443/logout
+  # PostgreSQL（#41）：应用账号连接。迁移账号连接串只给一次性的 main-migrate 服务与备份进程（恢复写回主库要表主人，#44），
+  # 网页与后台进程不持有建表账号
+  MAIN_PG_URL: postgres://equip_app:demo-only-app-password-change-me@postgres:5432/equip
+
+services:
+  seed:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建
+    depends_on:
+      main-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *main-env
+      SEED_DEMO_IDENTITIES: "1"
+    volumes:
+      - maindata:/data/main
+      - bus:/bus
+    networks:
+      - maindb
+    command: ["equip-inspection", "main", "seed", "/app/sample"]
+
+  main:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      main-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *main-env
+      MAIN_BIND: 0.0.0.0:5002
+      # 管理端经 HTTPS 网关访问，强制 CSRF Cookie 使用 __Host- 前缀与 Secure 属性（#31 第 4 条）
+      MAIN_SECURE_COOKIES: "1"
+      # 运维页「数据库健康」用的监控账号（#46）：只有 pg_monitor，读不到业务表；只给网页进程
+      MAIN_PG_MONITOR_URL: postgres://equip_monitor:demo-only-monitor-password-change-me@postgres:5432/equip
+    volumes:
+      - maindata:/data/main
+      - bus:/bus
+    # 不映射端口：主系统只能经网关（Authelia 认证后）访问
+    networks:
+      - admin
+      - maindb
+    command: ["equip-inspection", "main", "serve"]
+    healthcheck:
+      test: ["CMD", "equip-inspection", "healthcheck", "http://127.0.0.1:5002/healthz"]
+      interval: 5s
+      retries: 12
+
+  collector:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: *ferry-env
+      COLLECTOR_DATA: /data/collector
+      COLLECTOR_BIND: 0.0.0.0:5001
+      # 演示环境：冒烟与演示动线从同一出口对同一台设备连续提交多次，放宽滑块主维度阈值（#9 第 1 条，正式环境按默认 2，
+      # 即同 IP 同设备 10 分钟内第 3 次提交起出滑块）；运维口令为演示值，正式环境另行配置
+      COLLECTOR_SLIDER_IP_TOKEN_SUBMITS: "50"
+      COLLECTOR_OPS_KEY: demo-only-ops-key-change-me
+    volumes:
+      - colldata:/data/collector
+      - bus:/bus
+    ports:
+      - "5001:5001"
+    command: ["equip-inspection", "collector", "serve"]
+    healthcheck:
+      test: ["CMD", "equip-inspection", "healthcheck", "http://127.0.0.1:5001/healthz"]
+      interval: 5s
+      retries: 12
+
+  main-worker:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: *main-env
+      # 照片事后校验：EXIF 拍摄时间与服务器收到时间相差超过这么多小时标红（Q3 待铭牌照实测标定）
+      EXIF_MAX_DEVIATION_HOURS: "2"
+    volumes:
+      - maindata:/data/main
+      - bus:/bus
+    networks:
+      - maindb
+    command: ["equip-inspection", "main", "worker"]
+
+  main-backup-worker:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: *main-env
+      # 恢复写回主库（#44）要迁移账号；只有备份进程持有
+      MAIN_PG_MIGRATE_URL: postgres://equip_migrator:demo-only-migrator-password-change-me@postgres:5432/equip
+    volumes:
+      - maindata:/data/main
+      - mainbackup:/backup
+    networks:
+      - maindb
+    command: ["equip-inspection", "main", "backup-worker"]
+
+  collector-worker:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: *ferry-env
+      COLLECTOR_DATA: /data/collector
+      # 采集端库备份目录（#58）：升级采集端前 `docker compose exec collector-worker equip-inspection collector backup run`
+      COLLECTOR_BACKUP_DIR: /backup/collector
+    volumes:
+      - colldata:/data/collector
+      - collbackup:/backup/collector
+      - bus:/bus
+    command: ["equip-inspection", "collector", "worker"]
+
+  ferry:
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: *ferry-env
+      FERRY_INTERVAL: "10"
+    volumes:
+      - bus:/bus
+    command: ["equip-inspection", "ferry"]
+
+  # ---- 主系统 PostgreSQL（#41）----
+
+  postgres:
+    # 正式版本口径 18（官方支持到 2030-11-14，#46 定），开发、CI、正式同一大版本
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: demo-only-postgres-password-change-me
+      EQUIP_MIGRATOR_PASSWORD: demo-only-migrator-password-change-me
+      EQUIP_APP_PASSWORD: demo-only-app-password-change-me
+      EQUIP_MONITOR_PASSWORD: demo-only-monitor-password-change-me
+    # 归档目录是命名卷，首次挂载属 root：先以 root 建好并交给 postgres，再走官方入口（入口自己会降权）
+    entrypoint: ["sh", "-c", "install -d -o postgres -g postgres -m 700 /var/lib/equip-wal-archive /var/lib/equip-pg-base && exec docker-entrypoint.sh \"$$@\"", "--"]
+    # 配置基线在 deploy/postgres/conf/equip.conf（首次初始化时由 init/00-equip-conf.sh 接进来）；
+    # 演示机内存小，这里覆盖基线里按 8 GB 主系统 VM 定的内存项
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "effective_cache_size=1GB", "-c", "maintenance_work_mem=128MB", "-c", "autovacuum_work_mem=64MB"]
+    shm_size: 256mb          # 并行查询用 /dev/shm，容器默认 64 MB 不够
+    stop_grace_period: 60s   # 留时间正常关库（做检查点），不被强杀
+    volumes:
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./deploy/postgres:/etc/equip-postgres:ro
+      - ./deploy/postgres/equip-archive-wal:/usr/local/bin/equip-archive-wal:ro
+      # 18 版镜像的数据目录在 /var/lib/postgresql/18/docker，卷挂在上一层（官方镜像 18 起的口径）
+      - pgdata:/var/lib/postgresql
+      # WAL 归档（#46 定位置，#44 备份恢复读取）：正式环境是备份盘，演示是单独的命名卷
+      - pgwalarchive:/var/lib/equip-wal-archive
+      # 基础备份（#44，按时间点恢复用）：库所在容器里跑 /etc/equip-postgres/pitr/base-backup.sh；正式环境与归档同在备份盘
+      - pgbasebackup:/var/lib/equip-pg-base
+    networks:
+      - maindb
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "equip"]   # 走 TCP：初始化脚本跑完、正式监听后才算健康
+      interval: 3s
+      retries: 20
+
+  # 一次性：用迁移账号建表并给应用账号授权（正式环境由运维发版时单独跑 main pg migrate）
+  main-migrate:
+    build: .
+    image: equip-inspection:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      EI_DEMO_MODE: "1"
+      MAIN_PG_URL: postgres://equip_app:demo-only-app-password-change-me@postgres:5432/equip
+      MAIN_PG_MIGRATE_URL: postgres://equip_migrator:demo-only-migrator-password-change-me@postgres:5432/equip
+    networks:
+      - maindb
+    command: ["equip-inspection", "main", "pg", "migrate"]
+    restart: "no"
+
+  # ---- 管理端认证（#3）----
+
+  gateway-cert:
+    # 生成网关演示用自签证书（已有就跳过）。写命名卷需要 root。
+    image: equip-inspection:dev
+    pull_policy: never   # 镜像由 main-migrate 服务构建，不去仓库拉
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    user: root
+    volumes:
+      - gateway-certs:/certs
+    command: ["equip-inspection", "make-demo-cert", "/certs"]
+
+  authelia:
+    image: authelia/authelia:4.39.28
+    environment:
+      # 演示密钥（正式环境改用 *_FILE 变量指向密钥文件，并全部换掉）
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: demo-only-jwt-secret-change-me-0123456789abcdef0123456789
+      AUTHELIA_SESSION_SECRET: demo-only-session-secret-change-me-0123456789abcdef0123456789
+      AUTHELIA_STORAGE_ENCRYPTION_KEY: demo-only-storage-key-change-me-0123456789abcdef0123456789
+    volumes:
+      - ./deploy/authelia:/config
+      - authelia-data:/var/lib/authelia
+    networks:
+      - admin
+
+  gateway:
+    image: nginx:1.27-alpine
+    depends_on:
+      gateway-cert:
+        condition: service_completed_successfully
+      authelia:
+        condition: service_started
+      main:
+        condition: service_healthy
+    environment:
+      <<: *gateway-secret
+    volumes:
+      - ./deploy/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - gateway-certs:/certs:ro
+    ports:
+      - "8443:8443"
+    networks:
+      admin:
+        # 让 compose 网络里的测试容器也能按演示域名访问网关
+        aliases:
+          - admin.equip-demo.example.com
+          - auth.equip-demo.example.com
+
+  tester:
+    # 测试工具容器（不随 up 启动）：同时接入两个网络，在网络内跑冒烟。
+    #   docker compose run --rm tester ei-smoke --collector-url http://collector:5001 \
+    #       --main-url https://admin.equip-demo.example.com:8443 --auth-url https://auth.equip-demo.example.com:8443 --insecure
+    image: equip-inspection:dev
+    pull_policy: never
+    profiles: ["tools"]
+    networks:
+      - admin
+      - default
+    command: ["ei-smoke", "--help"]
+
+networks:
+  # default：外网侧（采集端、摆渡等）。admin：管理端（网关、Authelia、主系统），只有网关对外映射端口。
+  default:
+  admin:
+  # maindb：主系统库（#41）。只有主系统各进程接入，采集端与摆渡不在这个网络里。
+  maindb:
+
+volumes:
+  gateway-certs:
+  authelia-data:
+  maindata:
+  mainbackup:
+  colldata:
+  collbackup:
+  bus:
+  pgdata:
+  pgwalarchive:
+  pgbasebackup:

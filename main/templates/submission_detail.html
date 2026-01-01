@@ -1,0 +1,60 @@
+{# 记录详情：当前版内容、版本历史（含后台更正）、更正留痕、「有疑问」、后台更正/期后修订表单。退回机制已取消（工单 #4 第 2 条）。
+   工单 #10 第 2 条：显示本记录固化的模板版本与逐项当时的标准、正常范围和判定依据（不按现行模板重算）。
+   工单 #12：临时试车点检标黄（第 8 条）；每个异常项的故障照最多 3 张，逐张给「查看/原图」（第 6 条）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>{{ submission.code }} {{ submission.name }}｜{{ submission.biz_date }} {{ shift_name(submission.shift_key) }}｜{% if is_supplement %}异常补充上报{% else %}第 {{ submission.version }} 版{% endif %}{% if submission.source != '采集端' %} <span class="tag orange">{{ submission.source }}</span>{% endif %}{% if submission.trial_run %} <span class="tag trial">临时试车点检</span>{% endif %}</h3>
+{% if submission.trial_run %}<p class="flash warn">这是设备处于闲置/封存/停运（免检）期间扫码做的「临时试车点检」，已通知设备员确认是否恢复在用；设备状态未自动改变，恢复使用请到设备详情页改回「在用」。</p>{% endif %}
+<p>签名：{{ submission.signer }}｜服务器收到：{{ submission.received_at[:19]|replace('T',' ') }}{% if submission.form_opened_at %}｜表单打开：{{ submission.form_opened_at[:16]|replace('T',' ') }}{% endif %}｜本版时效：{{ timing_names.get(submission.timing, submission.timing) }}｜
+{% if is_supplement %}另一部手机追加的异常补充上报（不进本班版本链、不改原记录）{% elif submission.record_state=='current' %}当前版{% else %}已被新版取代{% endif %}｜归属（提交时固化）：{{ submission.division }}{% if submission.team %}/{{ submission.team }}{% endif %}｜证据等级：<b>{{ submission.evidence_level or '校验中（照片排队处理）' }}</b>｜
+铭牌照：{% if submission.plate_file %}<a href="{{ url_for('review.photo', filename=submission.plate_file) }}" target="_blank">查看</a>
+<a href="{{ url_for('review.photo', filename=submission.plate_file, original=1) }}" target="_blank">原图</a>{% if submission.plate_file in pending_review %}<span class="red">（格式待人工核查：无法解码，请点「原图」下载核对）</span>{% endif %}{% if submission.plate_inherited %}（本版未重拍，沿用本班首次提交的铭牌照）{% endif %}{% else %}无{% endif %}
+（EXIF 拍摄时间：{{ submission.plate_exif_at or ('校验中' if not submission.evidence_level else '无') }}）</p>
+{% if submission.plate_hint %}<p class="orange">提示（不标红，工单 #11 第 6 条）：{{ submission.plate_hint }}</p>{% endif %}
+<p class="muted">「查看」打开压缩工作副本（日常查看与复核用）；「原图」打开只读归档原图，原图只保留 2 个月左右（待复核、争议保留的跳过清理），过期后只剩工作副本与指纹。</p>
+{% if submission.edit_reason %}<p>修改原因：{{ submission.edit_reason }}{% if submission.discovered_at %}｜实际发现时间：{{ submission.discovered_at[:16]|replace('T',' ') }}{% endif %}</p>{% endif %}
+<p class="muted">按模板 {% if submission.template_version %}<a href="{{ url_for('admin.template_versions', template_id=submission.template_id, v=submission.template_version) }}">v{{ submission.template_version }}</a>{% else %}（版本未知）{% endif %} 填写与判定（填写时固化）；下表「当时标准/范围」「判定依据」都是记录当时的值，事后改模板不会改变本记录的结论。</p>
+{% for f in flags %}<div class="flash error">标红：{{ f.kind }} — {{ f.detail }}{% if f.reviewed_at %}（已复核：{{ f.review_note }}，{{ f.reviewer }}）{% endif %}{% if f.dispute_hold %} <span class="tag orange">争议保留</span>{% endif %}</div>{% endfor %}
+<table><tr><th>点检项</th><th>结果</th><th>实测值/记录</th><th>当时标准/范围</th><th>判定依据</th><th>说明</th><th>故障照片</th></tr>
+{% for it in items %}<tr><td>{{ it.item_name }}</td><td>{% if it.status=='abnormal' %}<span class="red">异常</span>{% else %}正常{% if it.misfiled %} <span class="tag">操作者注明误填</span>{% endif %}{% endif %}</td>
+<td>{{ it.value or '' }}</td><td class="muted">{{ it.standard or '' }}{% if range_text(it) %}<br>范围：{{ range_text(it) }}{% endif %}</td><td class="muted">{{ it.judge_basis or '' }}</td><td>{{ it.note or '' }}</td><td>{% set fault_names = item_fault_files(it) %}{% for name in fault_names %}{% if fault_names|length > 1 %}第 {{ loop.index }} 张 {% endif %}<a href="{{ url_for('review.photo', filename=name) }}" target="_blank">查看</a>
+<a href="{{ url_for('review.photo', filename=name, original=1) }}" target="_blank">原图</a>{% if name in pending_review %}<span class="red">（格式待人工核查，请下载原图核对）</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if fault_names and it.fault_inherited %}（沿用上一版）{% endif %}</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h3>版本历史（修改留痕）</h3>
+<table><tr><th>版本</th><th>服务器收到</th><th>签名 / 来源</th><th>修改原因 / 实际发现时间</th><th>相对上一版的改动（原值 → 新值）</th></tr>
+{% for h in history %}{% set v = h.version %}<tr><td><a href="{{ url_for('review.submission_detail', submission_id=v.id) }}">第{{ v.version }}版</a>{% if v.return_id %}<br><span class="tag">旧退回重提</span>{% endif %}</td>
+<td>{{ v.received_at[:16]|replace('T',' ') }}<br><span class="muted">{{ timing_names.get(v.timing, v.timing) }}</span></td><td>{{ v.signer }}<br><span class="muted">{{ v.source }}</span></td>
+<td>{{ v.edit_reason or '' }}{% if v.discovered_at %}<br>发现于 {{ v.discovered_at[:16]|replace('T',' ') }}{% endif %}</td>
+<td>{% for name, before, after, flipped in h.changes %}<span class="{{ 'red' if flipped else '' }}">{{ name }}：{{ before }} → {{ after }}</span><br>{% else %}{{ '首次提交' if loop.first and v.version == 1 else '无逐项改动' }}{% endfor %}</td></tr>{% endfor %}</table>
+{% if supplements %}<h4>本班异常补充上报（非原终端追加，工单 #9）</h4><table><tr><th>服务器收到</th><th>上报人</th><th>补报的异常</th></tr>
+{% for sp in supplements %}<tr><td><a href="{{ url_for('review.submission_detail', submission_id=sp.row.id) }}">{{ sp.row.received_at[:16]|replace('T',' ') }}</a></td><td>{{ sp.row.signer }}</td>
+<td>{% for it in sp.reported_items %}<span class="red">{{ it.item_name }}</span>：{{ it.note or '' }}{% if it.fault_file %}（有故障照片）{% endif %}<br>{% endfor %}</td></tr>{% endfor %}</table>{% endif %}
+{% if corrections %}<h4>后台更正 / 期后修订留痕</h4><table><tr><th>时间</th><th>类型</th><th>更正人</th><th>原因</th><th>原值 → 新值</th></tr>
+{% for c in corrections %}<tr><td>{{ c.corrected_at[:16]|replace('T',' ') }}</td><td>{{ c.kind }}</td><td>{{ c.corrector }}</td><td>{{ c.reason }}</td><td>{{ c.changes|replace('\n', '；') }}</td></tr>{% endfor %}</table>{% endif %}</div>
+
+<div class="card"><h3>有疑问（不阻塞统计，供复核跟进）</h3>
+{% for q in queries %}<p>{% if q.resolved_at %}<span class="green">已跟进</span>{% else %}<span class="tag orange">有疑问</span>{% endif %} {{ q.note }} <span class="muted">— {{ q.raised_by }} {{ q.raised_at[:16]|replace('T',' ') }}</span>
+{% if q.resolved_at %}<br>跟进结论：{{ q.resolution }} <span class="muted">— {{ q.resolved_by }} {{ q.resolved_at[:16]|replace('T',' ') }}</span>
+{% elif can('query_records') %}<form method="post" action="{{ url_for('review.query_resolve', query_id=q.id) }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input name="resolution" required placeholder="跟进结论" size="30"> <button class="secondary">跟进完毕</button></form>{% endif %}</p>
+{% else %}<p class="muted">没有疑问标记。</p>{% endfor %}
+{% if can('query_records') %}<form method="post" action="{{ url_for('review.submission_query', submission_id=submission.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input name="note" required size="50" placeholder="如：油压与上一班差异大，请班组长核实"> <button class="secondary">标记有疑问</button></form>{% endif %}</div>
+
+{% if is_current and (can('correct_records') or can('post_close_revision')) %}
+<div class="card">{% if sealed %}<h3>期后修订单（本点检月已封账）</h3>
+{% if can('post_close_revision') %}<p class="muted">封账后原记录锁定。修订会生成修订版本并留痕，该点检月汇总包另出修订版（附期后调整说明），封账版文件保留不改。</p>
+{% set action = url_for('review.submission_revise', submission_id=submission.id) %}{% set button = '提交期后修订单' %}
+{% else %}<p class="muted">本点检月已封账，原记录锁定；如确需修改，请由设备部门/管理员提交期后修订单。</p>{% set action = none %}{% endif %}
+{% else %}<h3>后台更正</h3>
+{% if correction_problem %}<p class="muted">{{ correction_problem }}</p>{% set action = none %}
+{% elif can('correct_records') %}<p class="muted">跨班后记录填错时在此直接更正：生成新版本，原值/新值/更正人/原因全部留痕，旧版本保留；
+涉及正常↔异常的项会重算异常事件；把异常改回正常会重置本班复核状态。已判漏检的班次没有记录可改，只能走「班次例外」页的事后补报。</p>
+{% set action = url_for('review.submission_correct', submission_id=submission.id) %}{% set button = '提交更正' %}{% else %}{% set action = none %}{% endif %}{% endif %}
+{% if action %}<form method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<table><tr><th>点检项</th><th>结果</th><th>实测值/记录</th><th>说明</th></tr>
+{% for it in items %}{% if it.item_id %}<tr><td>{{ it.item_name }}</td>
+<td><label><input type="radio" name="status_{{ it.item_id }}" value="normal" {% if it.status != 'abnormal' %}checked{% endif %}>正常</label>
+<label class="red"><input type="radio" name="status_{{ it.item_id }}" value="abnormal" {% if it.status == 'abnormal' %}checked{% endif %}>异常</label></td>
+<td><input name="value_{{ it.item_id }}" value="{{ it.value or '' }}" size="10"></td><td><input name="note_{{ it.item_id }}" value="{{ it.note or '' }}" size="30"></td></tr>{% endif %}{% endfor %}</table>
+<p>原因（必填） <input name="reason" required size="50" placeholder="如：经班组长核实，油压实测 0.5 被误填为 5"> <button>{{ button }}</button></p></form>{% endif %}</div>{% endif %}
+{% endblock %}
