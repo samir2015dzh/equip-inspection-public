@@ -1,0 +1,19 @@
+{# 点检模板清单（需求§1；工单 #10）：每个模板显示现行版本与在用点检项；Excel 导入后先进核对编辑页，确认后才发布；
+   「修改」以现行版本为底起草；「历史版本」只读可查。 #}
+{% extends "base.html" %}{% block body %}
+{% if can('manage_templates') %}<div class="card"><h3>点检模板导入（Excel）</h3>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="file" name="file" accept=".xlsx" required> <button>上传并解析</button></form>
+<p class="muted">格式见 sample 目录的样例模板：标题行 + 表头（点检部位/点检项目/点检标准/点检方法/正常范围，可选「填法」列：打勾/数值/文字，可选「必填」列：是/否）。
+上传后<b>不会立即生效</b>：先进核对编辑页逐项核对填法、范围开闭、必填与排序（右侧有手机端预览），确认后发布为新版本。
+同名模板再次导入按点检项目名称对位（同名项沿用原编号），发布后成为该模板的下一版；历史记录按各自固化的版本显示，不重算。所有点检项均为每班填写的日检项。</p></div>{% endif %}
+{% if drafts %}<div class="card"><h3>待核对的草稿（尚未生效）</h3><table><tr><th>草稿</th><th>模板</th><th>来源</th><th>起草人</th><th>起草时间</th></tr>
+{% for draft in drafts %}<tr><td><a href="{{ url_for('admin.template_draft', draft_id=draft.id) }}">#{{ draft.id }} 去核对</a></td><td>{{ draft.template_name }}</td><td>{{ draft.source }}</td><td>{{ draft.created_by }}</td><td>{{ draft.created_at[:16]|replace('T', ' ') }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% for card in cards %}<div class="card"><h3>{{ card.template.name }} <span class="tag">现行 v{{ card.template.current_version }}</span></h3>
+<p class="muted">最近发布：{{ (card.template.imported_at or '')[:16]|replace('T', ' ') }}｜绑定设备 {{ card.bound_devices }} 台｜
+<a href="{{ url_for('admin.template_versions', template_id=card.template.id) }}">历史版本（只读）</a>
+{% if can('manage_templates') %}｜<form method="post" action="{{ url_for('admin.template_edit', template_id=card.template.id) }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>修改（起草新版本）</button></form>{% endif %}</p>
+<table><tr><th>序号</th><th>部位</th><th>项目</th><th>标准</th><th>方法</th><th>填法</th><th>正常范围</th><th>必填</th></tr>
+{% for it in card.item_rows %}<tr><td>{{ it.seq }}</td><td>{{ it.part }}</td><td>{{ it.name }}</td><td>{{ it.standard }}</td><td>{{ it.method }}</td><td>{{ fill_kind_names[it.fill_kind] }}</td>
+<td>{{ range_text(it) or '—' }}</td><td>{{ '是' if it.required else '' }}</td></tr>{% endfor %}</table></div>
+{% else %}<div class="card muted">还没有模板。</div>{% endfor %}{% endblock %}

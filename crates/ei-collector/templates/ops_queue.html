@@ -1,0 +1,16 @@
+{# 采集端打包队列状态页（运维用，需 X-Ops-Key 请求头或 POST /ops/login 短期会话；#2 范围 1、#31 第 5 条）：待处理条数、最老一条等待多久、
+   失败列表与重试；重试结果在页面顶部提示。 #}
+{% extends "base.html" %}{% block body %}<div class="card"><h2>采集端打包队列</h2>
+<p class="muted"><a href="/ops/guard">防滥用留痕</a> ｜ <form method="post" action="/ops/logout" style="display:inline"><button type="submit" class="small">退出运维会话</button></form></p>
+{% if notice %}<div class="ok">{{ notice }}</div>{% endif %}
+<p>待处理 <b>{{ stats.pending }}</b> 条｜处理中 {{ stats.running }} 条｜失败待重试 <b{% if stats.failed %} style="color:#c62828"{% endif %}>{{ stats.failed }}</b> 条｜近 7 天已完成 {{ stats.done }} 条</p>
+<p>最老一条等待：{% if stats.pending or stats.running %}<b>{{ stats.oldest_wait_seconds|round|int }} 秒</b>{% else %}无积压{% endif %}</p>
+{% if stats.retrying %}<h3>正在自动重试（{{ stats.retrying }} 条）</h3><p class="muted">磁盘满、摆渡目录不可写这类毛病，环境好了会自己接着做，不用点重试；一直做不成的请按原因处理。</p>
+<table><tr><th>编号</th><th>内容</th><th>最近一次原因</th></tr>
+{% for t in stats.retrying_tasks %}<tr><td>{{ t[0] }}</td><td>{{ t[2] }}</td><td>{{ t[3] }}</td></tr>{% endfor %}</table>{% endif %}
+{% if stats.failed_tasks %}<h3>失败任务</h3><p class="muted">失败任务的数据和照片都还在，看清原因后点「重试」放回队列。</p>
+<form method="post" action="/ops/queue/retry-all"><button type="submit" class="small">全部重试（{{ stats.failed }} 条）</button></form>
+<table><tr><th>编号</th><th>内容</th><th>尝试</th><th>原因</th><th></th></tr>
+{% for t in stats.failed_tasks %}<tr><td>{{ t[0] }}</td><td>{{ t[2] }}</td><td>{{ t[3] }} 次</td><td>{{ t[4] }}</td>
+<td><form method="post" action="/ops/queue/{{ t[0] }}/retry"><button type="submit" class="small">重试</button></form></td></tr>{% endfor %}</table>
+{% endif %}<p class="muted">本页刷新即更新。</p></div>{% endblock %}

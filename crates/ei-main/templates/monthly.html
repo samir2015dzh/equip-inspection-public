@@ -1,0 +1,18 @@
+{# 点检月汇总包（业务规格 第 7、10 条，#4 第 5 条）：21 日 06:00 后台自动出上一点检月封账版 v1；封账后的期后调整出修订版 v2、v3…，
+   各版文件都保留。手动按钮只用于补出（已封账未出包、或有期后调整待出修订版）；下载先记导出审计（#11 第 1 条）。文案沿用 Python 版。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>点检月汇总包</h2>
+<p>每月 21 日 {{ package_hour }} 点后、摆渡数据到齐时（待导入的包都导入完，且摆渡水位线已过上一点检月最后一班的漏检冻结时点）系统自动生成上一点检月（上月 21 日–本月 20 日）的全套汇总并<b>封账</b>：月统计（各事业部/班组按时率、逾期、漏检、事后补报）+ 异常清单 + 每台设备的点检月矩阵。
+封账后原记录锁定；之后的晚到数据与期后修订单记入「期后调整说明」，系统另出修订版（v2、v3…），封账版与此前各版文件保留不改。</p>
+<form method="post" action="/monthly"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+手动补出：点检月内任意日期 <input type="date" name="date" value="{{ today }}"> <button>生成</button>
+<span class="muted">（只用于已封账但还没出包、或有期后调整待出修订版的点检月；上一点检月是 {{ previous_month }}）</span></form>
+{% if waiting %}<p><span class="tag orange">上一点检月 {{ previous_month }} 已封账，封账版等摆渡数据到齐后自动生成</span> {{ waiting }}<br>
+<span class="muted">记录已按封账时刻锁定；等的期间到达的数据都会计入封账版，之后才判出的漏检另出修订版。</span></p>{% endif %}
+<table style="margin-top:10px"><tr><th>点检月</th><th>最新版</th><th>各版本</th><th>期后调整</th></tr>
+{% for p in packages %}<tr><td>{{ p.month_label }}</td>
+<td><a href="/monthly/download/{{ p.file_label }}">{{ p.filename }}</a>（v{{ p.version }}）<br><span class="muted">{{ p.generated_at|t }} {{ p.generated_by }}</span>
+{% if p.stale %}<br><span class="tag orange">有期后调整，修订版生成中</span>{% endif %}</td>
+<td>{% for f in p.files %}<a href="/monthly/download/{{ p.file_label }}?version={{ f.version }}">v{{ f.version }}</a> {{ f.note }}<br>{% endfor %}</td>
+<td>{% for a in p.adjustments %}{{ a.created_at|t }} {{ a.kind }}：{{ a.detail }}{% if a.package_version %}（已计入 v{{ a.package_version }}）{% endif %}<br>{% else %}—{% endfor %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">还没有汇总包</td></tr>{% endfor %}</table></div>{% endblock %}

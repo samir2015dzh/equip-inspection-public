@@ -1,0 +1,33 @@
+{# 对外只读 API 令牌（#5，仅管理员）：签发（用途、事业部范围或显式「全厂」、接口集、有效期）、一键吊销、应急全吊销、最近 100 条调用审计。
+   明文只在签发后的这一次页面里显示，系统只存摘要。接口文档见仓库 docs/api.md。 #}
+{% extends "base.html" %}{% block body %}
+{% if new_token %}<div class="card" style="border:2px solid #2e7d32"><h3>新令牌 #{{ new_token.id }}（只显示这一次）</h3>
+<p><code id="new-token" style="font-size:16px;user-select:all">{{ new_token.plain }}</code></p>
+<p class="muted">对接方调用时在请求头写 <code>Authorization: Bearer &lt;令牌&gt;</code>。离开本页后再也看不到明文，丢了只能吊销重发。</p></div>{% endif %}
+<div class="card"><h2>API 令牌</h2>
+<table><tr><th>编号</th><th>用途</th><th>识别片段</th><th>事业部范围</th><th>接口集</th><th>签发</th><th>到期</th><th>状态</th><th></th></tr>
+{% for t in tokens %}<tr><td>{{ t.id }}</td><td>{{ t.name }}</td><td><code>{{ t.token_hint }}…</code></td><td>{{ t.scope_text }}</td><td>{{ t.sets_text }}</td>
+<td class="muted">{{ t.created_by }} {{ t.created_at|t }}</td><td>{{ t.expires_at|t }}</td>
+<td class="{% if t.status == '有效' %}green{% else %}grey{% endif %}">{{ t.status }}{% if t.revoked_at %}<br><span class="muted">{{ t.revoked_by }} {{ t.revoked_at|t }}：{{ t.revoke_reason }}</span>{% endif %}</td>
+<td>{% if t.status == '有效' %}<form method="post" action="/api-tokens/{{ t.id }}/revoke"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="reason" placeholder="吊销原因" size="10"> <button class="danger">吊销</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="9" class="muted">还没有签发过令牌。</td></tr>{% endfor %}</table>
+<form method="post" action="/api-tokens/revoke-all" style="margin-top:10px"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<label><input type="checkbox" name="confirm" value="1"> 确认吊销全部令牌</label> <input name="reason" placeholder="原因（如怀疑泄露）" size="20"> <button class="danger">应急：全部吊销</button></form></div>
+<div class="card"><h3>签发令牌</h3>
+<form method="post" action="/api-tokens"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p>用途（对接哪个系统） <input name="name" size="40" maxlength="{{ name_max }}" required></p>
+<p>事业部范围：{% for d in divisions %}<label><input type="checkbox" name="divisions" value="{{ d }}"> {{ d }}</label> {% endfor %}
+　<label><input type="checkbox" name="whole_factory" value="1"> <b>全厂</b></label> <span class="muted">（全厂须明确勾选，不会因漏选而变成全厂）</span></p>
+<p>接口集：{% for s in sets %}<label><input type="checkbox" name="endpoint_sets" value="{{ s.key }}"{% if s.checked %} checked{% endif %}> {{ s.name }}</label><br>{% endfor %}</p>
+<p>有效期 <input type="number" name="valid_days" value="{{ default_days }}" min="1" max="{{ max_days }}" style="width:80px"> 天（最长 {{ max_days }} 天，不提供永不过期）</p>
+<button>签发</button></form></div>
+<div class="card"><h3>最近已鉴权调用审计（最近 100 条；明细保留 180 天后归档 JSONL.gz）</h3>
+<table><tr><th>时刻（UTC）</th><th>令牌</th><th>来源</th><th>接口与参数</th><th>状态</th><th>条数</th><th>耗时</th><th>拒绝原因</th></tr>
+{% for c in calls %}<tr><td class="muted">{{ c.ts }}</td><td>{% if c.token_id %}#{{ c.token_id }} {{ c.token_name }}{% else %}<span class="grey">（无）</span>{% endif %}</td><td class="muted">{{ c.remote_addr }}</td>
+<td>{{ c.method }} {{ c.path }}{% if c.query %}?{{ c.query }}{% endif %}</td><td class="{% if c.status >= 400 %}red{% endif %}">{{ c.status }}</td><td>{{ c.result_count }}</td><td>{{ c.duration_ms }} ms</td><td>{{ c.note }}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">还没有调用。</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>未鉴权 / 无效令牌拒收聚合（按 IP×分钟，保留 30 天，不占调用明细表）</h3>
+<table><tr><th>分钟桶（UTC）</th><th>来源</th><th>状态</th><th>拒绝原因</th><th>次数</th><th>最近路径</th><th>最近时刻</th></tr>
+{% for r in rejected %}<tr><td class="muted">{{ r.bucket_minute }}</td><td class="muted">{{ r.remote_addr }}</td><td class="red">{{ r.status }}</td><td>{{ r.error_code }}</td><td><b>{{ r.hits }}</b></td><td>{{ r.last_path }}</td><td class="muted">{{ r.last_seen_at }}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">近 30 天没有未鉴权或无效令牌拒收记录。</td></tr>{% endfor %}</table></div>
+{% endblock %}

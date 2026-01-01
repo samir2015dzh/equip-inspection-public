@@ -1,0 +1,44 @@
+{# 首页「一屏待办」（#12 第 9、10 条，数据见 workbench.rs；由 dashboard.html 在顶部 include）：五类要紧事登录即见、点卡直达；
+   一律按当前账号的事业部范围。即将到期的免检行上可直接「按期恢复在用」确认或一键延期（留痕）。文案沿用 Python 版。 #}
+<style>.todo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:10px;margin-bottom:12px}
+.todo{display:block;background:#fff;border-radius:8px;padding:10px 12px;box-shadow:0 1px 3px #ccc;color:#222;text-decoration:none;border-left:6px solid #90a4ae}
+.todo.hot{border-left-color:#c62828}.todo.warm{border-left-color:#f9a825}.todo.cool{border-left-color:#2e7d32}
+.todo .big{font-size:28px;font-weight:bold;line-height:1.2}.todo .hint{font-size:13px;color:#555}
+.todo ol{margin:4px 0 0 18px;padding:0;font-size:13px}</style>
+<h3 style="margin:4px 0 8px">待办（{{ todo.shifts.current_label }}，此刻）</h3>
+<div class="todo-grid">
+<a class="todo {% if todo.flags_high %}hot{% elif todo.flags_total %}warm{% else %}cool{% endif %}" id="todo-flags" href="/flags">
+<div>待复核标红</div><div class="big">{{ todo.flags_total }}</div>
+<div class="hint">{% if todo.flags_high %}<b class="red">其中高危 {{ todo.flags_high }} 条</b>，须先看{% elif todo.flags_total %}无高危{% else %}没有待复核的{% endif %}</div></a>
+<a class="todo {% if todo.shifts.missing %}hot{% elif todo.shifts.late %}warm{% else %}cool{% endif %}" id="todo-shifts" href="#shift-reminders">
+<div>本班未按时 / 上班次漏检</div><div class="big">{{ todo.shifts.late|length }} / {{ todo.shifts.missing|length }}</div>
+<div class="hint">本班（{{ todo.shifts.current_label }}）窗口已过仍未填 {{ todo.shifts.late|length }} 台；上一班（{{ todo.shifts.previous_label }}）漏检 {{ todo.shifts.missing|length }} 台</div></a>
+<a class="todo {% if todo.open_event_total %}warm{% else %}cool{% endif %}" id="todo-events" href="/events?state=open">
+<div>进行中未关闭异常</div><div class="big">{{ todo.open_event_total }}</div>
+{% if todo.open_events %}<ol>{% for e in todo.open_events %}<li>{{ e.code }} {{ e.item_name }}：已持续 <b>{{ e.duration_text }}</b></li>{% endfor %}</ol>
+<div class="hint">按持续时长从长到短{% if todo.open_event_total > todo.open_events|length %}，另有 {{ todo.open_event_total - todo.open_events|length }} 条{% endif %}</div>{% else %}<div class="hint">没有进行中的异常</div>{% endif %}</a>
+<a class="todo {% if todo.ferry.problems %}hot{% else %}cool{% endif %}" id="todo-ferry" href="{% if can.view_ferry_log %}/imports{% else %}#ferry-status{% endif %}">
+<div>摆渡 / 队列</div><div class="big">{% if todo.ferry.problems %}需关注{% else %}正常{% endif %}</div>
+<div class="hint">{% if todo.ferry.problems %}{{ todo.ferry.problems|join('；') }}{% else %}链路正常{% if todo.ferry.last_heartbeat %}，最近心跳 {{ todo.ferry.last_heartbeat }}{% endif %}{% endif %}{% if todo.ferry.waiting is not none %}；主系统待处理任务 {{ todo.ferry.waiting }} 个{% endif %}{% if not can.view_ferry_log %}（详情请找设备部门/管理员）{% endif %}</div></a>
+<a class="todo {% if todo.expiring %}warm{% else %}cool{% endif %}" id="todo-expiring" href="#expiring-exemptions">
+<div>即将到期的免检</div><div class="big">{{ todo.expiring|length }}</div>
+<div class="hint">{% if todo.expiring %}24 小时内到期，到期后自动恢复考核：请确认或延期{% else %}24 小时内没有到期的{% endif %}</div></a>
+{% if missing_hours %}<a class="todo warm" id="todo-hours" href="/reports/missing-hours">
+<div>没填工时的班次</div><div class="big">{{ missing_hours }}</div>
+<div class="hint">近 7 天交了点检、没填运行和维修时间的，点开看是哪几台、找谁补</div></a>{% endif %}
+</div>
+{% if todo.expiring %}<div class="card" id="expiring-exemptions"><h3>即将到期的免检（到期前 24 小时提醒）</h3>
+<p class="muted">到期后第二天 00:00 起自动恢复点检考核。设备确实恢复使用：点「按期恢复在用」确认；还要继续停：一键延期，免得到期后连刷假漏检。更长的调整请进设备详情页重新设定。</p>
+<table><tr><th>设备</th><th>状态</th><th>起止期</th><th>剩余</th><th></th></tr>
+{% for x in todo.expiring %}<tr><td><a href="/devices/{{ x.device_id }}">{{ x.code }} {{ x.name }}</a></td><td>{{ x.status }}</td>
+<td>{{ x.first_day }} 至 <b>{{ x.last_day }}</b></td><td>约 {{ x.hours_left }} 小时（{{ x.ends_at }} 恢复考核）</td>
+<td>{% if can.set_device_status %}<form method="post" class="inline" action="/devices/{{ x.device_id }}/status-periods/{{ x.period_id }}/confirm-end"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>按期恢复在用</button></form>
+{% for days in extend_day_choices %}<form method="post" class="inline" action="/devices/{{ x.device_id }}/status-periods/{{ x.period_id }}/extend"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="days" value="{{ days }}"><button class="secondary">延 {{ days }} 天</button></form>{% endfor %}{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if todo.shifts.late or todo.shifts.missing %}<div class="card" id="shift-reminders"><h3>本班未按时 / 上班次漏检</h3>
+{% if todo.shifts.late %}<p class="flash warn"><b>本班（{{ todo.shifts.current_label }}）窗口已过仍未填：</b>{% for d in todo.shifts.late %}<a href="/devices/{{ d.id }}">{{ d.code }} {{ d.name }}</a>{% if not loop.last %}；{% endif %}{% endfor %}
+<span class="muted">（本班结束 + 迟交护栏前补交不算漏检）</span></p>{% endif %}
+{% if todo.shifts.missing %}<p class="flash error"><b>上一班（{{ todo.shifts.previous_label }}）漏检：</b>{% for d in todo.shifts.missing %}<a href="/devices/{{ d.id }}">{{ d.code }} {{ d.name }}</a>{% if not loop.last %}；{% endif %}{% endfor %}
+<span class="muted">（确属未开机/停机维修等，可在设备详情页事后补报班次免检）</span></p>{% endif %}</div>{% endif %}
+{% if not todo.shifts.late and not todo.shifts.missing %}<span id="shift-reminders"></span>{% endif %}{% if not todo.expiring %}<span id="expiring-exemptions"></span>{% endif %}
+<div class="card" id="ferry-status"><form method="post" action="/ferry/import-now" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="secondary">立即导入</button></form>
+<span class="muted">（后台每几秒自动收件导入；点这里只是马上把收件箱里的包排进导入车道，导入由后台进程做）</span></div>

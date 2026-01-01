@@ -1,0 +1,85 @@
+{# 采集端页面框架：手机竖屏优先。签名框（id=signer）自动预填本机上次填写的姓名，可改（需求§3）。
+   工单 #12 第 3 条「工控风大触控」：正文 ≥16px（1rem）、按钮与选项热区高 ≥48px、正常（绿）/异常（红）大按钮左右分置；
+   尺寸一律用 rem/em、不写死高度、允许换行，系统调大字体（含微信字体放大）时只会变高、不会撑破或挤出屏幕。
+   第 5 条「姓名快捷切换」：签名框下方列出这部手机最近用过的 3 个姓名，点一下就换人（公用手机防预填张冠李戴）。 #}
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>设备点检</title>
+<style>
+html{font-size:16px;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+[hidden]{display:none!important}  /* 带 hidden 的遮罩、按钮条一律不显示（.modal/.chips 自带 display:flex，会盖过浏览器默认） */
+body{font-family:sans-serif;margin:0;background:#f4f6f8;color:#222;font-size:1rem;line-height:1.5;overflow-wrap:anywhere}
+.wrap{max-width:640px;margin:0 auto;padding:12px}
+.card{background:#fff;border-radius:10px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #ccc}
+h2{margin:4px 0;font-size:1.25rem}h3{font-size:1.1rem}
+.muted{color:#666;font-size:.875rem}
+.item{border-top:1px solid #e3e3e3;padding:14px 0}.item:first-of-type{border-top:0}
+.title,label.title{font-weight:bold;font-size:1.0625rem;display:block}
+.std{color:#777;font-size:.875rem;margin-top:2px}  /* 点检标准与方法：浅灰小字直显，不藏弹窗（第 3 条） */
+/* 正常 / 异常：左右两个大按钮（单选框只做无障碍与表单值，视觉隐藏但可聚焦，浏览器「必选」提示能定位到） */
+.seg{display:flex;gap:10px;margin-top:8px}
+.seg label{flex:1;display:flex;align-items:center;justify-content:center;min-height:3rem;padding:.5rem;border:2px solid #bbb;
+  border-radius:10px;font-size:1.125rem;font-weight:bold;position:relative;cursor:pointer;user-select:none}
+.seg label.ok-btn{color:#2e7d32;border-color:#81c784}.seg label.ab{color:#c62828;border-color:#e57373}
+.seg input{position:absolute;opacity:0;width:1px;height:1px;left:50%;bottom:0}
+.seg label.ok-btn:has(input:checked){background:#2e7d32;border-color:#2e7d32;color:#fff}
+.seg label.ab:has(input:checked){background:#c62828;border-color:#c62828;color:#fff}
+.seg label:has(input:focus-visible){outline:3px solid #1565c0}
+input[type=text],input[type=number],input[type=datetime-local],select{width:100%;min-height:3rem;padding:.5rem .75rem;border:1px solid #999;
+  border-radius:8px;margin-top:6px;box-sizing:border-box;font-size:1.0625rem}
+.numwrap{display:flex;align-items:stretch;margin-top:6px}.numwrap input{margin-top:0;border-radius:8px 0 0 8px;flex:1;min-width:0}
+.numwrap .unit{display:flex;align-items:center;padding:0 .9rem;background:#eceff1;border:1px solid #999;border-left:0;
+  border-radius:0 8px 8px 0;font-weight:bold;white-space:nowrap}
+.photo{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}.photo label{flex:1 1 9rem;border:2px dashed #1565c0;border-radius:10px;
+  padding:.75rem;text-align:center;color:#1565c0;min-height:3rem;box-sizing:border-box}
+.photo input{width:100%;font-size:.875rem}
+button,a.btn{display:block;width:100%;min-height:3rem;padding:.75rem;background:#1565c0;color:#fff;border:0;border-radius:10px;
+  font-size:1.125rem;box-sizing:border-box;text-align:center;text-decoration:none}
+button.plain,a.btn.plain{background:#fff;color:#1565c0;border:2px solid #1565c0}
+button.small{display:inline-block;width:auto;min-height:3rem;padding:.5rem 1rem;font-size:1rem}
+.warn{background:#fff8e1;border:1px solid #ffe082;border-radius:8px;padding:10px;margin:8px 0}
+.error{background:#fdecea;border:1px solid #ef9a9a;border-radius:8px;padding:10px;margin:8px 0;color:#b71c1c}
+.ok{background:#e6f4ea;border:1px solid #a5d6a7;border-radius:8px;padding:10px}
+a{color:#1565c0}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:6px;font-size:.9375rem}
+.shiftbar{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.shiftbar a{flex:1 1 30%;display:flex;flex-direction:column;justify-content:center;
+  min-height:3rem;text-align:center;padding:.5rem .4rem;border:2px solid #bbb;border-radius:10px;text-decoration:none;color:#222;box-sizing:border-box}
+.shiftbar a.on{background:#1565c0;border-color:#1565c0;color:#fff;font-weight:bold}
+.belong{font-size:1.125rem;font-weight:bold;margin:6px 0}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}
+.modal .card{max-width:520px;width:100%;max-height:90vh;overflow:auto}.modal a.btn,.modal button{margin-top:10px}
+a.btn.primary{background:#1565c0;color:#fff}
+/* 顶部吸顶设备核对条（第 4 条）：滚动不消失，拍照前一眼核对是否扫错机台 */
+.devbar{position:sticky;top:0;z-index:20;background:#0d47a1;color:#fff;padding:.6rem .9rem;margin:-12px -12px 12px;box-shadow:0 2px 4px rgba(0,0,0,.3)}
+.devbar .code{font-size:1.75rem;font-weight:900;letter-spacing:.04em;line-height:1.2}
+.devbar .name{font-size:1.25rem;font-weight:bold}.devbar .sub{font-size:.9375rem;opacity:.9}
+.devbar.trial{background:#f9a825;color:#222}
+.step{display:inline-block;min-width:1.6em;height:1.6em;line-height:1.6em;border-radius:50%;background:#1565c0;color:#fff;text-align:center;
+  font-size:.95rem;margin-right:.3em}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.chips button{display:inline-block;width:auto;min-height:3rem;padding:.4rem 1rem;
+  background:#e3f2fd;color:#0d47a1;border:1px solid #90caf9;font-size:1.0625rem}
+.chips button.on{background:#0d47a1;color:#fff}
+</style></head><body><div class="wrap">{% block body %}{% endblock %}</div>
+<script>
+// 记住本机上次填写的姓名：签名框为空时自动预填，提交时保存（谁来填就签谁的名，替班直接改）。
+// 工单 #12 第 5 条：另记最近用过的 3 个姓名（新的在前），在签名框下方做成快捷按钮，点一下换人；
+// 预填了上次的姓名时提示一句「不是你本人请点下面换人」，防公用手机张冠李戴。
+(function(){var box=document.getElementById('signer');if(!box)return;
+ var store=null;try{store=window.localStorage;store.getItem('x');}catch(ignored){store=null;}
+ if(!store)return;
+ var recent=[];try{recent=JSON.parse(store.getItem('recent_signers')||'[]')||[];}catch(ignored){recent=[];}
+ var remembered=store.getItem('signer');if(remembered&&recent.indexOf(remembered)<0)recent.unshift(remembered);
+ recent=recent.filter(function(n){return n;}).slice(0,3);
+ var prefilled=false;if(remembered&&!box.value){box.value=remembered;prefilled=true;}
+ var chips=document.getElementById('signer-chips');
+ function mark(){if(!chips)return;Array.prototype.forEach.call(chips.querySelectorAll('button'),function(b){
+   b.classList.toggle('on',b.textContent===box.value.trim());});}
+ if(chips&&recent.length){chips.hidden=false;
+   recent.forEach(function(name){var b=document.createElement('button');b.type='button';b.textContent=name;
+     b.addEventListener('click',function(){box.value=name;box.dispatchEvent(new Event('input',{bubbles:true}));mark();
+       var hint=document.getElementById('signer-hint');if(hint)hint.hidden=true;});chips.appendChild(b);});
+   mark();box.addEventListener('input',mark);}
+ var hint=document.getElementById('signer-hint');
+ if(hint&&prefilled){hint.hidden=false;hint.textContent='已自动填上这部手机上次用的姓名「'+remembered+'」；不是你本人，请点下面的名字或直接改。';}
+ var form=box.form;if(form)form.addEventListener('submit',function(){var name=box.value.trim();if(!name)return;
+   store.setItem('signer',name);var list=[name].concat(recent.filter(function(n){return n!==name;})).slice(0,3);
+   store.setItem('recent_signers',JSON.stringify(list));});})();
+</script></body></html>

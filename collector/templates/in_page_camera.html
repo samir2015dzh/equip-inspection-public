@@ -1,0 +1,42 @@
+{# 网页内直拍（工单 #9 第 4 条预留，开关 COLLECTOR_IN_PAGE_CAMERA，默认关；是否启用由安全部门后续定）。
+   开启后：照片入口换成「网页内直拍」——页面直接打开后置摄像头取景，拍下后放进原来的上传项，
+   系统相机 / 选原图文件入口隐藏（只能现拍，不能从相册挑旧照片）。
+   代价（必须写清）：网页内拍出的照片是浏览器重新编码的 JPEG，没有 EXIF（没有拍摄时间等信息），
+   主系统事后校验时这类照片的证据等级最高只到「中」（与相册转码抹掉 EXIF 的照片同档）。
+   摄像头用不了时（浏览器只在 HTTPS 下允许网页开摄像头；或操作者拒绝了相机权限），提示原因并恢复系统入口，不卡住提交。 #}
+{% if in_page_camera %}
+<div class="warn">本页使用「网页内直拍」：照片只能现场拍。网页拍的照片没有拍摄时间等原始信息（EXIF），证据等级最高记为「中」。</div>
+<script>
+(function(){
+  var buttons=document.querySelectorAll('button.inpage-cam');if(!buttons.length)return;
+  function systemPicks(show){Array.prototype.forEach.call(document.querySelectorAll('.system-pick'),
+    function(el){el.style.display=show?'':'none';});}
+  function unavailable(text){systemPicks(true);
+    Array.prototype.forEach.call(buttons,function(b){b.disabled=true;});
+    var note=document.createElement('div');note.className='warn';note.textContent=text;
+    buttons[0].parentNode.insertBefore(note,buttons[0]);}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!window.DataTransfer){
+    unavailable('这个页面打不开摄像头（网页内直拍需要 HTTPS 地址和较新的浏览器），已改回系统拍照入口。');return;}
+  systemPicks(false);
+  Array.prototype.forEach.call(buttons,function(button){button.addEventListener('click',function(){
+    var target=document.querySelector('input[name="'+button.dataset.target+'"]');
+    navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false}).then(function(stream){
+      var modal=document.createElement('div');modal.className='modal';
+      modal.innerHTML='<div class="card"><video autoplay playsinline style="width:100%;border-radius:8px"></video>'+
+        '<p><button type="button" class="shoot">拍下</button></p><a class="btn plain cancel" href="#">取消</a></div>';
+      document.body.appendChild(modal);var video=modal.querySelector('video');video.srcObject=stream;
+      function close(){stream.getTracks().forEach(function(t){t.stop();});modal.remove();}
+      modal.querySelector('.cancel').addEventListener('click',function(e){e.preventDefault();close();});
+      modal.querySelector('.shoot').addEventListener('click',function(){
+        var canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+        canvas.getContext('2d').drawImage(video,0,0);
+        canvas.toBlob(function(blob){
+          var box=new DataTransfer();
+          box.items.add(new File([blob],'inpage_'+Date.now()+'.jpg',{type:'image/jpeg',lastModified:Date.now()}));
+          target.files=box.files;target.dispatchEvent(new Event('change',{bubbles:true}));
+          button.textContent='📷 已拍好，点这里重拍';close();},'image/jpeg',0.92);});
+    }).catch(function(){unavailable('没能打开摄像头（可能拒绝了相机权限），已改回系统拍照入口。');});
+  });});
+})();
+</script>
+{% endif %}

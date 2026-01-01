@@ -1,0 +1,201 @@
+# 【Python 参照实现的部署文件，#18 起封存】Rust 重写后正式的 compose 是 docker-compose.yml；本文件只供对照 Python 版行为时用：
+#   docker compose -f docker-compose.python.yml up --build -d
+# 设备点检电子化原型：双服务模拟「外网采集 VM + 内网主系统 VM」，ferry 模拟网闸摆渡。
+# 启动：docker compose up --build -d      冒烟：见 README「自验」（docker compose run --rm tester …）
+# 采集端 http://localhost:5001（操作者扫码即填，不经过任何认证）
+# 管理端 https://admin.equip-demo.example.com:8443/（经 Authelia 登录；本机演示需配 hosts，见 README）
+#
+# 管理端认证（工单 #3）：gateway（nginx）+ authelia 只挡主系统管理端。主系统不再对外映射端口，只在 admin 网络里
+# 由网关转发可达；采集端、摆渡在 default 网络，与 admin 网络不通——采集端全流程不受 Authelia 影响。
+# AUTH_GATEWAY_SECRET 是网关与主系统之间的共享口令（主系统只信带正确口令的身份头），Authelia 三个密钥同为演示值，
+# 正式环境全部另行配置（Authelia 密钥建议改用 *_FILE 变量指向密钥文件）。
+#
+# 卷的划分模拟两台机器的隔离：采集端只挂 colldata，主系统只挂 maindata，两者只通过 bus 卷里的摆渡目录交换包。
+# FERRY_PASSPHRASE 是演示口令，仅供演示环境；正式环境须另行配置（且正式版要换非对称密封信箱，另立工单）。
+#
+# 每端两个服务（工单 #2）：网页服务用多进程 WSGI 服务器 gunicorn（不用 Flask 开发服务器），只做收妥/查看；
+# 后台进程（*-worker）消费任务队列做重活（采集端：加密打包；主系统：导入、照片处理、汇总包、照片轮换）。
+# 后台进程每端只能有一个（不要 scale 它们）；网页服务的进程数可按需调整。
+# gunicorn 参数：--preload 先在主进程里建好库表再分叉，避免多个进程同时建表；gthread 每进程多线程，
+# 慢速手机上传占住的是线程而不是整个进程；--timeout 300 给慢网络上传几张原图留足时间。
+
+x-gateway-secret: &gateway-secret
+  AUTH_GATEWAY_SECRET: demo-only-gateway-secret-change-me
+
+x-ferry-env: &ferry-env
+  FERRY_PASSPHRASE: demo-only-ferry-passphrase-change-me
+  FERRY_OUTBOX: /bus/outbox
+  FERRY_INBOX: /bus/inbox
+  CONFIG_OUTBOX: /bus/config-outbox
+  CONFIG_INBOX: /bus/config-inbox
+
+services:
+  seed:
+    build: { context: ., dockerfile: Dockerfile.python }
+    environment:
+      <<: *ferry-env
+      MAIN_DATA: /data/main
+      SEED_DEMO_ACCOUNTS: "1"
+    volumes:
+      - maindata:/data/main
+      - bus:/bus
+    command: python -m seed.seed
+
+  main:
+    build: { context: ., dockerfile: Dockerfile.python }
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      # 同一映射里只能有一个合并键「<<」，两个公共片段用列表一次合并（写两个「<<」是重复键，compose 会拒绝解析）
+      <<: [*ferry-env, *gateway-secret]
+      MAIN_DATA: /data/main
+      COLLECTOR_PUBLIC_URL: http://localhost:5001
+      # Authelia 门户的退出地址（主系统「退出」链接跳过去）
+      AUTHELIA_LOGOUT_URL: https://auth.equip-demo.example.com:8443/logout
+      # 与 main-worker 相同，仅用于在备份页显示默认备份目录；备份与恢复由 main-worker 执行，网页不挂备份卷
+      MAIN_BACKUP_DIR: /backup/main
+      # 内置账号应急登录默认关闭；确需应急时在这里设 MAIN_EMERGENCY_LOGIN: "1" 并另行开放访问路径（见 README）
+    volumes:
+      - maindata:/data/main
+      - bus:/bus
+    # 不映射端口：主系统只能经网关（Authelia 认证后）访问
+    networks:
+      - admin
+    command: >-
+      gunicorn --preload --bind 0.0.0.0:5002 --workers 2 --worker-class gthread --threads 4
+      --timeout 120 --worker-tmp-dir /dev/shm "main.app:create_app()"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5002/healthz')"]
+      interval: 5s
+      retries: 12
+
+  collector:
+    build: { context: ., dockerfile: Dockerfile.python }
+    environment:
+      <<: *ferry-env
+      COLLECTOR_DATA: /data/collector
+      # 采集端队列页（/ops/queue?key=…）的运维口令；演示值，正式环境须另行配置或不设（不设则队列页不开放）
+      COLLECTOR_OPS_KEY: demo-only-ops-key-change-me
+    volumes:
+      - colldata:/data/collector
+      - bus:/bus
+    ports:
+      - "5001:5001"
+    command: >-
+      gunicorn --preload --bind 0.0.0.0:5001 --workers 4 --worker-class gthread --threads 8
+      --timeout 300 --worker-tmp-dir /dev/shm "collector.app:create_app()"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/healthz')"]
+      interval: 5s
+      retries: 12
+
+  main-worker:
+    build: { context: ., dockerfile: Dockerfile.python }
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: *ferry-env
+      MAIN_DATA: /data/main
+      # 照片保留与告警（工单 #2，均可按需调整）：原图保留月数、压缩副本保留年数、磁盘告警阈值（%）
+      PHOTO_ORIGINAL_RETENTION_MONTHS: "2"
+      PHOTO_WORK_COPY_RETENTION_YEARS: "3"
+      DISK_ALERT_PERCENT: "85"
+      # 默认备份目录（工单 #7）：管理员可在「备份与恢复」页改。演示用命名卷 mainbackup；正式部署请把 /backup
+      # 换成部署方的备份存储（异机挂载、RAID、ZFS 等由部署方决定，系统不问不校验）
+      MAIN_BACKUP_DIR: /backup/main
+    volumes:
+      - maindata:/data/main
+      - bus:/bus
+      - mainbackup:/backup
+    command: python -m main.worker
+
+  collector-worker:
+    build: { context: ., dockerfile: Dockerfile.python }
+    environment:
+      <<: *ferry-env
+      COLLECTOR_DATA: /data/collector
+    volumes:
+      - colldata:/data/collector
+      - bus:/bus
+    command: python -m collector.worker
+
+  ferry:
+    build: { context: ., dockerfile: Dockerfile.python }
+    environment:
+      <<: *ferry-env
+      FERRY_INTERVAL: "10"
+    volumes:
+      - bus:/bus
+    command: python -m ferry.ferry
+
+  # ---- 管理端认证（工单 #3）----
+
+  gateway-cert:
+    # 生成网关演示用自签证书（已有就跳过）。写命名卷需要 root。
+    build: { context: ., dockerfile: Dockerfile.python }
+    user: root
+    volumes:
+      - gateway-certs:/certs
+    command: python scripts/make_demo_cert.py /certs
+
+  authelia:
+    image: authelia/authelia:4.39.28
+    environment:
+      # 演示密钥（正式环境改用 *_FILE 变量指向密钥文件，并全部换掉）
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: demo-only-jwt-secret-change-me-0123456789abcdef0123456789
+      AUTHELIA_SESSION_SECRET: demo-only-session-secret-change-me-0123456789abcdef0123456789
+      AUTHELIA_STORAGE_ENCRYPTION_KEY: demo-only-storage-key-change-me-0123456789abcdef0123456789
+    volumes:
+      - ./deploy/authelia:/config
+      - authelia-data:/var/lib/authelia
+    networks:
+      - admin
+
+  gateway:
+    image: nginx:1.27-alpine
+    depends_on:
+      gateway-cert:
+        condition: service_completed_successfully
+      authelia:
+        condition: service_started
+      main:
+        condition: service_healthy
+    environment:
+      <<: *gateway-secret
+    volumes:
+      - ./deploy/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - gateway-certs:/certs:ro
+    ports:
+      - "8443:8443"
+    networks:
+      admin:
+        # 让 compose 网络里的测试容器也能按演示域名访问网关
+        aliases:
+          - admin.equip-demo.example.com
+          - auth.equip-demo.example.com
+
+  tester:
+    # 测试工具容器（不随 up 启动）：同时接入两个网络，在网络内跑冒烟与压测。
+    #   docker compose run --rm tester python scripts/smoke_e2e.py --collector-url http://collector:5001 \
+    #       --main-url https://admin.equip-demo.example.com:8443 --auth-url https://auth.equip-demo.example.com:8443 --insecure
+    build: { context: ., dockerfile: Dockerfile.python }
+    profiles: ["tools"]
+    networks:
+      - admin
+      - default
+    command: python -c "print('用法见 docker-compose.yml 里 tester 服务的注释')"
+
+networks:
+  # default：外网侧（采集端、摆渡等）。admin：管理端（网关、Authelia、主系统），只有网关对外映射端口。
+  default:
+  admin:
+
+volumes:
+  gateway-certs:
+  authelia-data:
+  maindata:
+  mainbackup:
+  colldata:
+  bus:

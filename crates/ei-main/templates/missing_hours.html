@@ -1,0 +1,15 @@
+{# 没填工时的班次（工单 #68）：交了点检、点检表里有运行/维修时间两项，但下班了还都空着的。单列「工时未填」，不算停运；这里供催补。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>没填工时的班次</h2>
+<form method="get" action="/reports/missing-hours">{% if divisions|length > 1 %}<select name="division"><option value="">全部事业部</option>{% for d in divisions %}<option value="{{ d }}"{% if d == division %} selected{% endif %}>{{ d }}</option>{% endfor %}</select> {% endif %}
+从 <input type="date" name="from" value="{{ from }}"> 到 <input type="date" name="to" value="{{ to }}"> <button class="secondary">查看</button>　<a href="/reports">日/周/月报</a></form>
+{% if clipped %}<p class="flash warn">一次最多看 {{ max_days }} 天，已从 {{ from }} 开始显示。</p>{% endif %}
+<p>共 <b>{{ total }}</b> 个班次。</p>
+<p class="muted">这些班次在年度点检汇总里单列「工时未填」，不算停运，也不进利用率。还没过补填时间的，操作者扫设备上的二维码就能补；过了时间的，请点开记录用「后台更正」填上运行、维修时间。</p>
+<table><tr><th>记录</th><th>设备</th><th>归属</th><th>日期</th><th>班次</th><th>点检人</th><th>怎么补</th></tr>
+{% for r in rows %}<tr><td><a href="/records/{{ r.id }}">#{{ r.id }}</a></td><td><a href="/devices/{{ r.device_id }}">{{ r.code }}</a> {{ r.name }}</td><td>{{ r.division }}{% if r.team %}·{{ r.team }}{% endif %}</td>
+<td>{{ r.biz_date }}</td><td>{{ r.shift_name }}</td><td>{{ r.signer }}</td><td>{% if r.fill_until %}<b>{{ r.fill_until }} 前扫码能补</b>{% else %}后台更正{% endif %}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">这段时间没有。</td></tr>{% endfor %}</table>
+{% if pages > 1 %}<form method="get" action="/reports/missing-hours"><input type="hidden" name="division" value="{{ division }}"><input type="hidden" name="from" value="{{ from }}"><input type="hidden" name="to" value="{{ to }}">
+<p>第 {{ page }} / {{ pages }} 页　{% if page > 1 %}<button class="secondary" name="page" value="{{ page - 1 }}">上一页</button> {% endif %}{% if page < pages %}<button class="secondary" name="page" value="{{ page + 1 }}">下一页</button>{% endif %}</p></form>{% endif %}</div>
+{% endblock %}

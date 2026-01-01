@@ -1,0 +1,48 @@
+{# 追加异常补充上报页（工单 #9 第 2 条）：本班已有记录、但这部手机没有本班修改凭证时，扫码看到的是本页而不是改单表。
+   只能报新发现的异常（勾选项 + 情况说明 + 可选故障照）：另起一条关联本班的补充记录，不改动原记录、
+   不能把原记录的异常改成正常；主系统收到后直接开异常事件并通知设备员。
+   提交、草稿、滑块、直拍与填表页共用同一套页面脚本。
+   工单 #12：顶部吸顶设备核对条（第 4 条）、故障照 1–3 张与常见故障快捷标签（第 6 条）与填表页同口径。 #}
+{% extends "base.html" %}{% from "fault_photos.html" import fault_photo_slots, fault_photo_script with context %}{% block body %}
+{% include "device_bar.html" %}
+<form id="supplement-form" data-async-submit method="post" action="/f/{{ device.qr_token }}/supplement" enctype="multipart/form-data">
+<input type="hidden" name="biz_date" value="{{ biz_date }}"><input type="hidden" name="shift_key" value="{{ shift_key }}">
+<input type="hidden" name="open_id" value="{{ open_id }}"><input type="hidden" name="submit_id" value="">
+<div class="card"><h2>追加异常补充上报</h2>
+{% include "device_state.html" %}
+<label class="title">选择班次</label>
+<div class="shiftbar">{% for c in choices %}<a href="/f/{{ device.qr_token }}?shift={{ c.value }}" class="{{ 'on' if c.value == chosen.value }}">{{ {'previous':'上一班','current':'当前班','next':'下一班'}[c.relation] }}<br>{{ shift_name(c.shift_key) }} {{ c.span_text }}</a>{% endfor %}</div>
+<p class="belong" id="belong-label">正在填写：{{ shift_label(biz_date, shift_key) }}</p>
+{% if problem %}<div class="error">{{ problem }}</div>{% endif %}
+{% if first %}<div class="warn"><b>本班已由 {{ first.signer }} 于 {{ first_received_at.strftime('%H:%M') }} 用另一部手机提交</b>（当前第 {{ base.version }} 版），只有那部手机能修改原记录。<br>
+如果你发现了新的异常，可以在下面<b>追加异常补充上报</b>：不会改动原记录，提交后会直接通知设备员。补充上报不能把异常改成正常；原记录填错了请联系提交人或设备员。</div>{% endif %}</div>
+
+<div class="card"><label class="title">① 勾选发现异常的点检项，并写明情况</label>
+{% for item in items %}{% set v = values[item.id] %}<div class="item" data-supplement-item><label class="title" style="display:flex;align-items:center;gap:.5em;min-height:3rem"><input type="checkbox" name="abnormal_{{ item.id }}" value="1" {% if v.abnormal %}checked{% endif %} style="width:1.4em;height:1.4em"> {{ item.seq }}. {{ item.name }}</label>
+<div class="std">{{ item.part }}｜标准：{{ item.standard }}{% if base_results.get(item.id, {}).get('status') == status_abnormal %}｜<b style="color:#c62828">原记录已报异常</b>{% endif %}</div>
+{% if fault_tags %}<div class="chips" data-tags>{% for tag in fault_tags %}<button type="button" data-tag="{{ tag }}">{{ tag }}</button>{% endfor %}</div>{% endif %}
+<input type="text" name="note_{{ item.id }}" placeholder="发现的异常情况（勾选后必填，可点上面的常见故障）" value="{{ v.note }}">
+{{ fault_photo_slots(item.id, "故障照片（选填）") }}</div>{% endfor %}</div>
+
+<div class="card"><label class="title">实际发现时间（选填）</label><input type="datetime-local" name="discovered_at" value="{{ values.discovered_at }}">
+<label class="title">② 上报人签名（必填）</label>
+<input type="text" id="signer" name="signer" required placeholder="填写本人姓名" value="{{ values.signer }}">
+{% include "upload_box.html" %}
+<p><button type="submit">提交异常补充上报</button></p>
+<p class="muted"><a href="/f/{{ device.qr_token }}/history">本班已填内容与本机状态</a></p></div>
+</form>
+{% include "draft_store.html" %}
+{% include "async_submit.html" %}
+{% include "slider_widget.html" %}
+{% include "in_page_camera.html" %}
+{{ fault_photo_script() }}
+<script>
+// 常见故障快捷标签（工单 #12 第 6 条）：点一下填进情况说明，并勾上这一项
+document.querySelectorAll('[data-supplement-item]').forEach(function(item){
+  var tags=item.querySelector('[data-tags]'),note=item.querySelector('input[name^=note_]'),box=item.querySelector('input[name^=abnormal_]');
+  if(tags)tags.addEventListener('click',function(e){var tag=e.target.dataset&&e.target.dataset.tag;if(!tag)return;
+    var text=note.value.trim();if(text.split(/[、，,；;\s]+/).indexOf(tag)<0)note.value=text?text+'、'+tag:tag;
+    note.dispatchEvent(new Event('input',{bubbles:true}));if(!box.checked){box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));}});
+});
+</script>
+{% endblock %}

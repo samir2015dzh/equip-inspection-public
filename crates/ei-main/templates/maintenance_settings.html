@@ -1,0 +1,30 @@
+{# 保养与精度检测计划·指标与设置（工单 #38；设备部门、管理员）：各事业部一级保养年度指标（可改，改动留痕写旧值与新值）、
+   精度检测间隔阈值（默认 365 天）、出表时点（默认每月 20 号之后出下月合并计划表）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>保养与精度检测计划 · 指标与设置</h2>
+<p><a href="/maintenance-plans">月计划表</a>　<a href="/maintenance-plans/precision">年度精度检测计划</a>　<a href="/maintenance-plans/last-tests">上次精度检测时间</a></p></div>
+
+<div class="card"><h3>精度检测间隔与出表时点</h3>
+<form method="post" action="/maintenance-plans/settings"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="year" value="{{ year }}">
+精度检测距上次检测超过 <input name="interval_days" size="5" value="{{ settings.interval_days }}"> 天标红提醒（{{ interval_range[0] }}–{{ interval_range[1] }}）；
+每月 <input name="publish_day" size="3" value="{{ settings.publish_day }}"> 号之后出下个月的合并计划表（{{ publish_range[0] }}–{{ publish_range[1] }}）
+<button>保存</button></form>
+<p class="muted">{% if settings.updated_by %}最后由 {{ settings.updated_by }} 于 {{ settings.updated_at }} 改动{% else %}一直是默认值{% endif %}</p></div>
+
+<div class="card"><h3>一级保养年度指标 · {{ year }} 年</h3>
+<p><a href="/maintenance-plans/settings?year={{ prev_year }}">← {{ prev_year }}</a>　<a href="/maintenance-plans/settings?year={{ next_year }}">{{ next_year }} →</a></p>
+<p class="muted">按全年台次设。计划页按指标均匀摊到各月判进度，落后就提醒事业部之后每月至少要排几台。</p>
+<table style="width:auto"><tr><th>事业部</th><th>当前指标</th><th>修改</th></tr>
+{% for q in quotas %}<tr><td>{{ q.division }}</td>
+<td>{% if q.target is not none %}{{ q.target }} 台次<br><span class="muted">{{ q.updated_by }} 于 {{ q.updated_at }}</span>{% else %}<span class="muted">未设</span>{% endif %}</td>
+<td><form method="post" action="/maintenance-plans/quota"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="year" value="{{ year }}"><input type="hidden" name="division" value="{{ q.division }}">
+<input name="target" size="6" value="{% if q.target is not none %}{{ q.target }}{% endif %}"> <button>保存</button></form></td></tr>
+{% else %}<tr><td colspan="3" class="muted">没有事业部（还没有在用设备）。</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h3>改动留痕</h3>
+<table style="width:auto"><tr><th>时间</th><th>操作人</th><th>操作</th><th>内容</th></tr>
+{% for h in history %}<tr><td>{{ h.ts }}</td><td>{{ h.actor }}</td><td>{{ h.action }}</td><td>{{ h.detail }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">还没有改动。</td></tr>{% endfor %}</table>
+<p class="muted">完整留痕见「操作留痕」页。</p></div>
+{% endblock %}

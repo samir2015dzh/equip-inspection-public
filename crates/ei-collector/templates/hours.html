@@ -1,0 +1,22 @@
+{# 下班前补工时（工单 #68）：本班交过点检表后，单独补「运行时间」「维修时间」。只有这两格加姓名，规则见 web/hours.rs。
+   换班次是普通链接；填多了时服务端回本页并给出「没填错」勾选框。 #}
+{% extends "base.html" %}{% block body %}{% include "device_bar.html" %}
+<div class="card"><h2>补填运行、维修时间</h2>
+{% if choices|length > 1 %}<div class="shiftbar">{% for c in choices %}<a href="/f/{{ token }}/hours?shift={{ c.value }}" class="{{ 'on' if c.on else '' }}">{{ c.relation }}<br>{{ c.name }} {{ c.span }}</a>{% endfor %}</div>{% endif %}
+<p class="belong">{{ belong_label }}</p>
+{% if problem %}<div class="error" id="problem">{{ problem }}</div>{% endif %}
+{% if not submitted %}<div class="warn">这个班<b>还没有交点检表</b>。请先<a href="/f/{{ token }}">填点检表</a>，运行、维修时间可以随表填，也可以交完表再到这里补。</div>
+<p class="muted">点检表确实已经交过、这里却没有的，请联系本事业部设备员。</p></div>
+{% else %}
+{% if history %}<div class="ok">已补填 {{ history|length }} 次：{% for h in history %}<br>{{ h.time }} {{ h.signer }}：{{ h.text }}{% endfor %}<br>再交就按修改处理，以后填的为准，之前的留着备查。</div>{% endif %}
+<form method="post" action="/f/{{ token }}/hours" onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='正在提交…';}">
+<input type="hidden" name="submit_id" value="{{ submit_id }}"><input type="hidden" name="biz_date" value="{{ biz_date }}"><input type="hidden" name="shift_key" value="{{ shift_key }}">
+{% if has_run %}<label class="title" for="run">运行时间</label><div class="numwrap"><input type="number" step="any" min="0" max="24" inputmode="decimal" id="run" name="run" value="{{ run }}" placeholder="如 7.5"><span class="unit">小时</span></div>{% endif %}
+{% if has_repair %}<label class="title" for="repair">维修时间</label><div class="numwrap"><input type="number" step="any" min="0" max="24" inputmode="decimal" id="repair" name="repair" value="{{ repair }}" placeholder="没有维修填 0"><span class="unit">小时</span></div>{% endif %}
+{% if over %}<label class="check"><input type="checkbox" name="confirm_over" value="1"> 核对过了，没填错</label>{% endif %}
+<label class="title" for="signer">填写人</label><input type="text" id="signer" name="signer" required value="{{ signer }}" placeholder="填写本人姓名" autocomplete="off">
+<div class="warn" id="signer-hint" hidden></div>
+<div class="chips" id="signer-chips" hidden><span class="muted" style="align-self:center">最近用过：</span></div>
+<button type="submit">提交</button></form>
+<p class="muted">{{ until }} 前都能补、能改。空着的那一项不动。补工时不影响这次点检算按时还是逾期。</p></div>{% endif %}
+<p><a href="/f/{{ token }}">返回点检表</a>｜<a href="/f/{{ token }}/history">本班已填内容与本机状态</a></p>{% endblock %}
