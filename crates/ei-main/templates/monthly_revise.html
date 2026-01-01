@@ -1,0 +1,18 @@
+{# 期后修订单（#4 第 2 条⑥、业务规格 第 7 条）：点检月封账后修改原记录的唯一通道（管理员、设备部门）。修订生成修订版本并留痕（只追加），
+   原因必填；同时记一条期后调整说明，该点检月汇总包另出修订版，封账版文件保留不改。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>期后修订单：{{ s.code }} {{ s.name }}</h2>
+<p>{{ s.biz_date }} {{ s.shift_name }}｜第 {{ s.version }} 版｜签名：{{ s.signer }}｜点检月 {{ s.month_label }}｜<a href="/records/{{ s.id }}">查看记录详情</a></p>
+{% if s.record_state != 'current' %}<p class="muted">这一版已被修改取代，只能以该班次的当前版为底提交期后修订单。</p>
+{% elif not sealed %}<p class="muted">该点检月还没封账，请直接用「后台更正」。</p>
+{% else %}<p class="muted">封账后原记录锁定。修订会生成修订版本并留痕，该点检月汇总包另出修订版（附期后调整说明），封账版文件保留不改。</p>
+<form method="post" action="/records/{{ s.id }}/revise"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<table><tr><th>点检项</th><th>结果</th><th>实测值/记录</th><th>说明</th></tr>
+{% for it in items %}{% if it.item_id %}<tr><td>{{ it.item_name }}</td>
+<td><label><input type="radio" name="status_{{ it.item_id }}" value="normal" {% if it.status != 'abnormal' %}checked{% endif %}>正常</label>
+<label class="red"><input type="radio" name="status_{{ it.item_id }}" value="abnormal" {% if it.status == 'abnormal' %}checked{% endif %}>异常</label></td>
+<td><input name="value_{{ it.item_id }}" value="{{ it.value }}" size="10"></td><td><input name="note_{{ it.item_id }}" value="{{ it.note }}" size="30"></td></tr>{% endif %}{% endfor %}</table>
+<p>原因（必填） <input name="reason" required size="50" placeholder="如：经班组长核实，油压实测 0.5 被误填为 5"> <button>提交期后修订单</button></p></form>{% endif %}</div>
+{% if revisions %}<div class="card"><h3>本班期后修订单留痕</h3><table><tr><th>编号</th><th>时间</th><th>修订人</th><th>原因</th><th>原值 → 新值</th></tr>
+{% for r in revisions %}<tr><td>#{{ r.id }}</td><td>{{ r.requested_at|t }}</td><td>{{ r.requested_by }}</td><td>{{ r.reason }}</td><td>{{ r.changes }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

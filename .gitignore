@@ -1,0 +1,16 @@
+# 本地虚拟环境、字节码
+.venv/
+__pycache__/
+*.pyc
+# 运行时数据（采集端/主系统的数据库、照片、归档）
+*/data/
+# 摆渡目录只保留占位文件
+bus/*/*
+!bus/*/.gitkeep
+# 冒烟与测试的临时目录
+.smoke-run/
+.drill-run/
+.test-run/
+
+# Rust 构建产物（工单 #18）
+/target/

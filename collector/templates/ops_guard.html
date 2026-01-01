@@ -1,0 +1,10 @@
+{# 采集端防滥用留痕页（运维用，需运维口令；工单 #9 第 1 条）：现行阈值、近 24 小时各类事件次数、最近的留痕明细。 #}
+{% extends "base.html" %}{% block body %}<div class="card"><h2>采集端防滥用</h2>
+<h3>现行阈值</h3><table>{% for name, value in thresholds %}<tr><td>{{ name }}</td><td>{{ value }}</td></tr>{% endfor %}</table>
+<p class="muted">阈值都可用环境变量调整（见 README「配置项」）。滑块只抬高脚本批量滥用的成本，真正的硬约束是每小时限额与大小上限。</p>
+<h3>近 24 小时</h3><table>{% for kind in event_kinds %}<tr><td>{{ kind }}</td><td>{{ counts.get(kind, 0) }} 次</td></tr>{% endfor %}</table>
+<h3>最近留痕</h3>{% if events %}<table><tr><th>时间</th><th>IP</th><th>设备 / 令牌前 6 位</th><th>事件</th><th>次数</th><th>说明</th></tr>
+{% for e in events %}<tr><td>{{ e.at[5:16] }}{% if e.times > 1 %}–{{ e.last_at[11:16] }}{% endif %}</td><td>{{ e.client_ip }}</td>
+<td>{{ e.device_code }} {{ e.token_hint }}</td><td>{{ e.kind }}</td><td>{{ e.times }}</td><td>{{ e.detail }}</td></tr>{% endfor %}</table>
+{% else %}<p>暂无记录。</p>{% endif %}
+<p class="muted">时间为采集端服务器时间；同一 IP 同一种事件 1 分钟内合并成一条。留痕保留 30 天。</p></div>{% endblock %}

@@ -1,0 +1,52 @@
+{# 异常事件清单（需求§4）。工单 #12 第 11 条：ERP 单号行内补录（表格里直接填、回车即存，结果当场显示在该行、不刷新），
+   按未填/已填单号、状态、持续超过 X 天筛选，导出沿用同一筛选。 #}
+{% extends "base.html" %}{% block body %}
+{% if pending_void %}<div class="card"><h3>待确认作废（操作者注明「误填」）</h3>
+<p class="muted">操作者本班内把异常改回正常并注明是误填。请核实：确属误填就「误报作废」（留痕、不计入异常统计）；实际有异常就「驳回」。</p>
+<table><tr><th>设备</th><th>异常项</th><th>开始</th><th>说明</th><th></th></tr>
+{% for e in pending_void %}<tr><td>{{ e.code }} {{ e.name }}</td><td>{{ e.item_name }}</td><td>{{ e.opened_at[:16]|replace('T',' ') }}</td><td>{{ e.void_note or '' }}</td>
+<td>{% if can('maintain_abnormal_events') %}<form method="post" action="{{ url_for('review.abnormal_void', event_id=e.id) }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input name="note" required placeholder="理由" size="14"> <button name="decision" value="void">误报作废</button> <button class="secondary" name="decision" value="reject">驳回</button></form>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+<div class="card"><h3>异常事件清单</h3>
+<p class="muted">维修闭环走 ERP，本系统只标出：哪台设备、哪个点检项、从何时异常、持续多久。点检恢复正常或设备员确认恢复即关闭；同日修好改回正常，事件照样保留并计时长；
+关闭后再报异常开新事件（复发独立计数）。持续时长按自然时间连续计算，导出清单另列期间免检班次数。误报作废的事件留档但不计入统计与导出；
+后台更正后按业务时间重算的事件链自动修正开/关与时长。</p>
+<form method="get" class="inline">ERP 单号 <select name="erp">{% for value, label in erp_filters.items() %}<option value="{{ value }}" {% if filters.erp == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+状态 <select name="state">{% for value, label in state_filters.items() %}<option value="{{ value }}" {% if filters.state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+持续超过 <input type="number" name="min_days" min="0" step="1" value="{{ filters.min_days or '' }}" style="width:60px" placeholder="0"> 天
+<button>筛选</button> <a href="{{ url_for('review.abnormal') }}">清除筛选</a></form>
+<p>当前 {{ rows|length }} 条（共 {{ total }} 条；筛选：{{ filter_text }}）｜<a href="{{ url_for('review.abnormal_export', **export_args) }}">按当前筛选导出 Excel</a>
+<span class="muted">｜ERP 单号：在表格里直接填，<b>回车即存</b>（清空后回车＝删掉单号）</span></p>
+<table><tr><th>设备</th><th>事业部</th><th>异常项</th><th>开始</th><th>最近一次见到</th><th>恢复</th><th>持续时长</th><th>状态</th><th>ERP 维修单号</th><th></th></tr>
+{% for e in rows %}<tr><td>{{ e.code }} {{ e.name }}</td><td>{{ e.division }}</td><td>{{ e.item_name }}</td>
+<td>{{ e.opened_at[:16]|replace('T',' ') }}{% if e.opened_submission_id %} <a href="{{ url_for('review.submission_detail', submission_id=e.opened_submission_id) }}">记录</a>{% endif %}</td>
+<td>{{ (e.last_seen_at or '')[:16]|replace('T',' ') }}</td><td>{{ (e.closed_at or '—')[:16]|replace('T',' ') }}{% if e.close_mode %}<br><span class="muted">{{ e.close_mode }}{% if e.closed_by %}（{{ e.closed_by }}）{% endif %}</span>{% endif %}</td>
+<td>{{ e.duration_text }}</td><td class="{{ 'grey' if e.void_state=='voided' else ('red' if e.state=='open' else 'green') }}">{{ e.state_text }}{% if e.hold_on_retire %}<br><span class="tag">随设备停用保持挂起</span>{% endif %}{% if e.dispute_hold %}<br><span class="tag orange">争议保留</span>{% endif %}</td>
+<td>{% if can('maintain_abnormal_events') %}<form method="post" class="erp-form" action="{{ url_for('review.abnormal_erp', event_id=e.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="back" value="{{ request.full_path }}">
+<input name="erp_no" value="{{ e.erp_no }}" placeholder="填单号后回车" size="12" maxlength="50" data-saved="{{ e.erp_no }}"> <button class="secondary">存</button><br><span class="muted erp-state"></span></form>{% else %}{{ e.erp_no }}{% endif %}</td>
+<td>{% if can('maintain_abnormal_events') %}{% if e.state=='open' %}<form method="post" action="{{ url_for('review.abnormal_confirm_recovered', event_id=e.id) }}" onsubmit="return confirm('确认该项已恢复正常并关闭事件？')">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>确认恢复</button></form>{% endif %}
+{% if e.void_state != 'voided' %}<form method="post" action="{{ url_for('review.abnormal_void', event_id=e.id) }}" onsubmit="return confirm('标为误报作废？作废后留痕、不计入异常统计。')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input name="note" required placeholder="作废理由" size="8"> <button class="secondary" name="decision" value="void">误报作废</button></form>{% endif %}
+<form method="post" action="{{ url_for('review.abnormal_dispute', event_id=e.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+{% if e.dispute_hold %}<input type="hidden" name="hold" value="0"><button class="secondary">解除争议保留</button>{% else %}<input type="hidden" name="hold" value="1"><button class="secondary">争议保留</button>{% endif %}</form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="10" class="green">{% if total %}没有符合筛选条件的异常事件{% else %}没有异常事件{% endif %}</td></tr>{% endfor %}</table></div>
+<script>
+// ERP 单号行内补录（工单 #12 第 11 条）：回车（或点「存」）用后台请求保存，结果当场写在该行下面，不刷新页面、不丢筛选；
+// 改了还没存的输入框标黄提醒。脚本不可用时表单照旧整页提交。
+document.querySelectorAll('form.erp-form').forEach(function(form){
+  var input=form.querySelector('input[name=erp_no]'),state=form.querySelector('.erp-state');
+  input.addEventListener('input',function(){var dirty=input.value.trim()!==input.dataset.saved;
+    input.style.background=dirty?'#fff8e1':'';state.textContent=dirty?'未保存，回车即存':'';state.className='muted erp-state';});
+  form.addEventListener('submit',function(e){
+    if(!window.fetch||!window.FormData)return;
+    e.preventDefault();state.textContent='保存中…';state.className='muted erp-state';
+    fetch(form.action,{method:'POST',body:new FormData(form),headers:{'X-Requested-With':'fetch'},credentials:'same-origin'})
+      .then(function(r){return r.json().then(function(body){return {status:r.status,body:body};});})
+      .then(function(res){if(res.status===200&&res.body.ok){input.value=res.body.erp_no;input.dataset.saved=res.body.erp_no;
+          input.style.background='';state.textContent='✔ '+res.body.message;state.className='green erp-state';}
+        else{state.textContent='没存上，请重试（'+res.status+'）';state.className='red erp-state';}})
+      .catch(function(){state.textContent='没存上（网络或登录已过期），请重试或刷新页面';state.className='red erp-state';});
+  });
+});
+</script>{% endblock %}

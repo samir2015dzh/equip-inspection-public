@@ -1,0 +1,27 @@
+{# 二维码标签打印（工单 #6 第 2 条）：单台补打 / 按事业部、班组批量；按纸张版式出 PDF，按组分页、带裁剪线与核对单。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>{% if single %}打印单台设备标签{% else %}二维码标签批量打印{% endif %}</h3>
+{% if not single %}<form method="get">范围：事业部 <select name="division"><option value="">（我可管理的全部）</option>
+{% for d in divisions %}<option {% if selected.division==d %}selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+班组 <select name="team"><option value="">全部班组</option>
+{% for t in teams %}{% set name = t.team or no_team %}<option value="{{ name }}" {% if selected.team==name %}selected{% endif %}>{{ t.division }} / {{ name }}</option>{% endfor %}</select>
+<button class="secondary">查看</button></form>{% endif %}
+{% if problem %}<p class="red">{{ problem }}</p>{% else %}
+<p>共 {{ groups|map(attribute='1')|map('length')|sum }} 张，分 {{ groups|length }} 组（按事业部 / 班组，每组从新的一页开始）。</p>
+<form method="get" action="{{ url_for('admin.labels_pdf') }}">
+{% for key, value in query.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+纸张 <select name="layout">{% for key, layout in layouts.items() %}<option value="{{ key }}" {% if key==default_layout %}selected{% endif %}>{{ layout.name }}</option>{% endfor %}</select>
+<label title="A4 网格纸用掉一部分时，跳过已用的格子接着打（按行从左到右数）">A4 纸从第 <input type="number" name="start_cell" value="1" min="1" max="{{ layouts[default_layout].labels_per_page }}" style="width:4em"> 格开始</label>
+<label><input type="checkbox" name="no_checklist" value="1"> 不要张贴核对单</label>
+<button>下载 PDF 打印</button></form>
+<p class="muted">每张标签顶部大字印设备编号，下面是名称、事业部/班组和二维码；四周虚线是裁剪线。A4 网格纸每组前有一页「张贴核对单」，
+热敏纸每组前有一张分隔签。请按组发给班组长核对张贴：标签上的编号与设备铭牌对得上再贴，贴新标签时撕掉旧标签。
+打印时选「实际大小 / 100%」，不要选「适合页面」，否则标签会错位。</p>
+{% for group, rows in groups %}<h4>{{ group[0] }} / {{ group[1] }}（{{ rows|length }} 张）</h4>
+<table><tr><th>设备编号</th><th>名称</th>{% if single %}<th>二维码预览</th>{% endif %}</tr>
+{% for d in rows %}<tr><td>{{ d.code }}</td><td>{{ d.name }}</td>
+{% if single %}<td><img src="{{ url_for('admin.device_qr', device_id=d.id) }}" width="110"></td>{% endif %}</tr>{% endfor %}</table>{% endfor %}
+{% endif %}
+{% if single %}<p><a href="{{ url_for('admin.device_detail', device_id=single) }}">返回设备详情</a></p>{% endif %}
+<p class="muted">二维码只含随机令牌，指向采集端：{{ collector_url }}（局域网演示时由 COLLECTOR_PUBLIC_URL 改为采集端实际地址）。</p></div>
+{% endblock %}

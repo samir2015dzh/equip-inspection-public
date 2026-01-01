@@ -1,0 +1,42 @@
+# Authelia 文件型用户库——【演示专用】（工单 #3）。
+# 全部演示用户的口令都是 demo-only-Passw0rd（与 README「演示账号」一致），正式环境必须换成厂内真实用户库或 LDAP，
+# 不要沿用本文件。口令以 PBKDF2-SHA512（31 万轮，passlib 兼容格式）存放，不存明文；
+# 生成方法：docker run --rm authelia/authelia:4.39.28 authelia crypto hash generate pbkdf2 --variant sha512 --password '<口令>'
+# 用户名与主系统「身份映射」对应（演示映射见 main/accounts.py 的 DEMO_IDENTITY_MAPPINGS）；newcomer 故意不建映射。
+users:
+  it_admin:
+    disabled: false
+    displayname: '演示管理员（信息技术部）'
+    password: '$pbkdf2-sha512$310000$jyvo6bBdZm17lbXjTmCrnA$m6M5wrO8K4sHuVqNwIspCW3Kg22nFsLz4Osz2sT4/pAQrP8CA0RHmw8on5qxsTiDerVzuTqPMeB194OcipNBhA'
+    email: 'it_admin@equip-demo.example.com'
+    groups: []
+  dept_lead:
+    disabled: false
+    displayname: '演示设备部门'
+    password: '$pbkdf2-sha512$310000$IDpnmdSuuEr6japtk9f8OQ$jDZV4vCub2PE9YZ3dOfvHPWSWn1/TzmZ1iFkEFzqGaJFod60ejM9Bszyhvp.TqI4Lh3u6x8xI5sN7LhU1GJosA'
+    email: 'dept_lead@equip-demo.example.com'
+    groups: []
+  staff_jj:
+    disabled: false
+    displayname: '演示设备员（精密加工）'
+    password: '$pbkdf2-sha512$310000$fHtr5OOWZiGUtjUKYehYVw$xqyBSg44ELxULbbnHRNF5PSEqvqPJOxWyD90Oh88HSdGd0YbYURt32maIOy.fVUqAxulKMvPf3P3gDA42DnZWA'
+    email: 'staff_jj@equip-demo.example.com'
+    groups: []
+  staff_zp:
+    disabled: false
+    displayname: '演示设备员（重型装配）'
+    password: '$pbkdf2-sha512$310000$vBetpcrM3xN1lKpagizSOQ$Sv9NYzTVtIfPWPtLgPyGs4KDYQ4VdVmAnhVKEi9NLND7/FSJC2ZSP1Apjq/71v.WIV0jvQGe.n9L74VljMhafw'
+    email: 'staff_zp@equip-demo.example.com'
+    groups: []
+  staff_multi:
+    disabled: false
+    displayname: '演示设备员（兼管两个事业部）'
+    password: '$pbkdf2-sha512$310000$rD0x0OnfBc3yXROed.omJA$BMHu6Fcw7/i8vAlyiga0n20RQNkeR43iz9Y7grheEncfClGWJpvHbUSQMWNDBsqL4nsRV.lw6y2vhIC/n00oCg'
+    email: 'staff_multi@equip-demo.example.com'
+    groups: []
+  newcomer:
+    disabled: false
+    displayname: '演示新人（未开通映射）'
+    password: '$pbkdf2-sha512$310000$dex18k8rnTOZw7sqsyqYhA$vX4J8c0SBTgudl1yPYVPD4PfKgxYJVZO75Yca3uA2C41vBd90qA7yI9ZzcrfnfIaA1Mxn3Yyqn/Ef2cTNdO.Tw'
+    email: 'newcomer@equip-demo.example.com'
+    groups: []

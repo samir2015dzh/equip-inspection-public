@@ -1,0 +1,14 @@
+{# 试点纸电双轨对账（工单 #11 第 8 条）：上传纸表登记 → 出差异。考核以纸表为准，系统只出差异供并行验收。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>试点纸电双轨对账（并行验收）</h3>
+<p class="muted">并行试点期<b>考核以纸表为准</b>，系统只列出纸表与系统的差异，供并行验收核对。纸表登记 Excel 列：设备编号 / 日期 / 班次（早/中/晚）/ 纸表已填（是/否，空=是）/ 纸表异常项（可空，多个用顿号分隔），一行一个「设备×班次」。</p>
+<form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+范围 <select name="pilot_tag"><option value="">全厂（全部设备）</option>{% for t in tags %}<option value="{{ t }}">试点标签：{{ t }}</option>{% endfor %}</select>
+日期 <input type="date" name="first_day" required> 至 <input type="date" name="last_day" value="{{ today }}" required>
+纸表登记 <input type="file" name="file" accept=".xlsx" required> <button>对账</button></form>
+<p class="muted">试点标签由管理员在设备详情页设置。试运行数据清理只在正式投产前由系统运维员用命令行执行（python -m main.trial_purge，留审计），网页上不提供。</p></div>
+<div class="card"><h3>历次对账</h3>
+<table><tr><th>对账</th><th>范围</th><th>日期</th><th>纸表文件</th><th>对账人</th>{% for c in categories %}<th>{{ c }}</th>{% endfor %}</tr>
+{% for r in runs %}{% set s = loads(r.summary_json) %}<tr><td><a href="{{ url_for('governance.pilot_run', run_id=r.id) }}">#{{ r.id }}</a></td><td>{{ r.scope_text }}</td><td>{{ r.first_day }}~{{ r.last_day }}</td><td>{{ r.filename }}</td>
+<td>{{ r.created_by }} {{ r.created_at[:16]|replace('T',' ') }}</td>{% for c in categories %}<td>{{ s.get(c, 0) }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="{{ 5 + categories|length }}" class="muted">还没有对账</td></tr>{% endfor %}</table></div>{% endblock %}

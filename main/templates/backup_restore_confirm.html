@@ -1,0 +1,27 @@
+{# 恢复二次确认（工单 #7 第 4 条）：说明恢复会做什么、会丢什么，勾选并再输入一遍备份编号才提交。 #}
+{% extends "base.html" %}{% block title %}确认恢复{% endblock %}
+{% block body %}
+<div class="card"><h3>确认把数据恢复到备份点 {{ run.id }}？</h3>
+<table><tr><th>备份时间</th><td>{{ run.started_at[:19] }}</td></tr>
+<tr><th>方式</th><td>{{ trigger_names.get(run.trigger, run.trigger) }}{% if run.requested_by %}（{{ run.requested_by }}）{% endif %}</td></tr>
+<tr><th>大小</th><td>{{ format_bytes(run.total_bytes) }}，照片等文件 {{ run.file_count or 0 }} 个</td></tr>
+<tr><th>校验</th><td>{{ run.verify_state or '未校验' }}{% if run.verified_at %}（{{ run.verified_at[:16] }}）{% endif %}；恢复前会再校验一遍，不通过不恢复</td></tr>
+<tr><th>落点</th><td>{{ run.location }}</td></tr></table>
+<p><b>恢复会这样进行：</b></p>
+<ol>
+<li>先自动备份一份当前状态（失败则不恢复），恢复错了可以从这一份恢复回来。</li>
+<li>恢复期间主系统除「备份与恢复」页外暂停使用，完成后自动恢复。</li>
+<li>点检数据、设备、模板、班组、账号与身份映射、审计、照片与指纹全部回到 {{ run.started_at[:16] }} 的状态。</li>
+<li>自动重放「已导入归档」里晚于这个备份点的摆渡包，补回这之后从外网导入的点检提交与免检申报（已有的不会重复入账），完成后在本页恢复记录里给出对账。</li>
+</ol>
+<div class="flash warn"><b>需要人工重做的：</b>{{ run.started_at[:16] }} 之后在主系统上直接做的改动——新建或修改设备、作废标签、改模板、复核与更正、处理通知等——不在摆渡包里，会回到备份点时的状态，恢复后请核对重做。
+备份点之后才新建的设备，其点检包在重放时会被拒收，设备补建后可再恢复一次或联系管理员处理。</div>
+{% if beyond_archive %}<div class="flash error"><b>这个备份点早于摆渡包归档保留期（{{ archive_days }} 天）：</b>
+{% if coverage_text %}归档最早只到 {{ coverage_text }}，{% endif %}备份点之后、归档最早那天之前从外网导入的数据补不回来。</div>{% endif %}
+<form method="post">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p><label><input type="checkbox" name="understood" value="1"> 我已了解以上影响，确认恢复</label></p>
+<p>请再输入一遍备份编号：<input name="typed_id" size="40" autocomplete="off" placeholder="{{ run.id }}"></p>
+<button>确认恢复</button>　<a href="{{ url_for('backup.overview') }}">返回</a>
+</form></div>
+{% endblock %}

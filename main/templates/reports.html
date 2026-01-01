@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>{{ title }}</h3>
+<form method="get">口径 <select name="mode">
+<option value="day" {% if mode=='day' %}selected{% endif %}>日报</option>
+<option value="week" {% if mode=='week' %}selected{% endif %}>周报（自然周）</option>
+<option value="month" {% if mode=='month' %}selected{% endif %}>月报（点检月 21日–20日）</option></select>
+区间内任意日期 <input type="date" name="date" value="{{ anchor }}"> <button>查看</button></form>
+<h4>各事业部</h4>
+<table><tr><th>事业部</th><th>按时</th><th>其中提前填写</th><th>逾期补填</th><th>漏检</th><th>免检（当班申报）</th><th>免检（事后补报）</th><th>免检（设备状态）</th><th>按时率</th></tr>
+{% for division, t in by_division %}<tr><td>{{ division }}</td><td>{{ t.on_time }}</td><td>{{ t.early }}</td><td class="orange">{{ t.late }}</td><td class="red">{{ t.missing }}</td><td>{{ t.exempt_declared }}</td><td class="orange">{{ t.exempt_backfilled }}</td><td>{{ t.exempt_device_status }}</td><td>{{ t.on_time_rate_text }}</td></tr>{% endfor %}
+<tr><th>合计</th><th>{{ overall.on_time }}</th><th>{{ overall.early }}</th><th>{{ overall.late }}</th><th>{{ overall.missing }}</th><th>{{ overall.exempt_declared }}</th><th>{{ overall.exempt_backfilled }}</th><th>{{ overall.exempt_device_status }}</th><th>{{ overall.on_time_rate_text }}</th></tr></table>
+{% if by_team %}<h4>各班组</h4><table><tr><th>事业部</th><th>班组</th><th>按时</th><th>逾期补填</th><th>漏检</th><th>事后补报</th><th>按时率</th></tr>
+{% for (division, team), t in by_team %}<tr><td>{{ division }}</td><td>{{ team }}</td><td>{{ t.on_time }}</td><td class="orange">{{ t.late }}</td><td class="red">{{ t.missing }}</td><td class="orange">{{ t.exempt_backfilled }}</td><td>{{ t.on_time_rate_text }}</td></tr>{% endfor %}</table>{% endif %}
+<h4>有逾期/漏检/事后补报的设备</h4>
+{% if problem_devices %}<table><tr><th>设备</th><th>事业部</th><th>逾期补填</th><th>漏检</th><th>事后补报</th><th>明细</th></tr>
+{% for device, t in problem_devices %}<tr><td>{{ device.code }} {{ device.name }}</td><td>{{ device.division }}</td><td class="orange">{{ t.late }}</td><td class="red">{{ t.missing }}</td><td class="orange">{{ t.exempt_backfilled }}</td>
+<td>{% for day, key, state in t.details %}{{ day }} {{ shift_name(key) }} {{ labels[state][0] }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>{% endfor %}</table>
+{% else %}<p class="green">本期没有逾期或漏检。</p>{% endif %}
+<p class="muted">按时率 = 按时 ÷（按时 + 逾期补填 + 漏检），按时含提前填写；免检班次与尚未出结论的班次不计入。事业部/班组按每个班次结论生成时固化的归属汇总，设备调拨不回溯改写。
+周/月只是统计口径，点检项全部为每班填写的日检项。</p></div>{% endblock %}

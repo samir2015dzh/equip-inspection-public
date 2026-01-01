@@ -1,0 +1,32 @@
+{# 到期清理（#36）：点检数据满保留期后由备份进程的清理线程用迁移账号分批删除；本页只读。口径见 PROJECT-NOTES.md #36、业务规格 补充口径第 3 条。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>到期清理</h2>
+<p>点检数据（点检记录、照片、标红、免检申报、漏检结论、异常事件、汇总包）按<b>点检月</b>保留 <b>{{ years }}</b> 年，到期后自动清理。
+今天起 <b>{{ cutoff }}</b> 及以前的点检数据已到期。{% if purged_through %}已清理到 <b>{{ purged_through }}</b>。{% endif %}</p>
+<p>自动清理：{% if enabled %}<b class="green">开</b>{% else %}<b class="orange">关</b>（MAIN_RETENTION_DISABLED=1）{% endif %}　执行时段 {{ window }}　每批 {{ batch_shifts }} 班、批间停 {{ pause_ms }} 毫秒、{{ threads }} 个线程</p>
+<p>留痕表（标红复核、疑问、更正与期后修订、删项迁移、批量免检批次、期后调整、汇总包版本登记）：<b>{{ trail_years }}</b>；
+操作留痕总账：<b>{{ audit_years }}</b>。设了年数的按每条记录自己的日期满期清理，留痕表关联的点检数据还在的不清。
+年数在部署配置里设（<code>MAIN_RETENTION_TRAIL_YEARS</code> / <code>MAIN_RETENTION_AUDIT_YEARS</code>，不设即永久保留）。</p>
+{% if policy_error %}<p class="flash warn">网页进程读到的清理设置有误：{{ policy_error }}（按缺省值显示；清理线程以备份进程的设置为准）</p>{% endif %}
+<p>清理前的备份关（最近一次备份须成功且在 {{ backup_max_hours }} 小时内）：{% if gate.ok %}<b class="green">通过</b>（{{ gate.text }}）{% else %}<b class="red">不通过</b>：{{ gate.text }}。不通过时自动清理跳过，不删任何数据。{% endif %}</p>
+<p class="muted">以下情况整班扣下、不清，下次清理时再看：标红争议保留、异常事件争议保留、标红待复核、疑问未跟进、关联异常事件未关闭或未满保留期；拦截区待处理的记录也不清。
+扣下的班次处理完后自动补清。删除由备份进程用迁移账号执行（网页进程删不了留痕表），手动清理用命令行 <code>equip-inspection main retention plan</code>（只看不删）/ <code>run</code>。</p>
+</div>
+<div class="card"><h3>待清与将到期的点检月</h3>
+{% if forecast %}<table style="width:auto"><tr><th>点检月</th><th>到期日</th><th>状态</th><th>点检记录</th><th>免检申报</th><th>漏检结论</th><th>设备</th></tr>
+{% for m in forecast %}<tr><td>{{ m.label }}</td><td>{{ m.due_on }}</td><td>{% if m.due %}<b class="orange">已到期待清</b>{% else %}将到期{% endif %}</td><td>{{ m.submissions }}</td><td>{{ m.exceptions }}</td><td>{{ m.verdicts }}</td><td>{{ m.devices }} 台</td></tr>{% endfor %}
+</table>{% else %}<p class="muted">没有数据。</p>{% endif %}
+</div>
+<div class="card"><h3>清理登记</h3>
+{% if history %}<table><tr><th>点检月</th><th>到期日</th><th>状态</th><th>删除</th><th>文件</th><th>扣下</th><th>最近完成</th><th>耗时</th><th>执行</th></tr>
+{% for h in history %}<tr><td>{{ h.month_label }}</td><td>{{ h.due_on }}</td><td>{{ h.status_name }}</td><td class="muted">{{ h.counts_text }}</td><td>{{ h.files_removed }}</td>
+<td>{% if h.kept_shifts or h.kept_detail %}<span class="orange">{{ h.kept_detail }}</span>{% else %}无{% endif %}</td><td>{{ h.finished_at }}</td><td>{{ h.duration_ms }} 毫秒</td><td>{{ h.executed_by }}</td></tr>{% endfor %}
+</table>{% else %}<p class="muted">还没有清理过。</p>{% endif %}
+</div>
+<div class="card"><h3>留痕清理登记</h3>
+{% if trail_history %}<table><tr><th>类别</th><th>保留</th><th>记录日期截至</th><th>状态</th><th>删除</th><th>批数</th><th>最长一批</th><th>完成</th><th>耗时</th><th>执行</th></tr>
+{% for h in trail_history %}<tr><td>{{ h.kind_name }}</td><td>{{ h.years }} 年</td><td>{{ h.cutoff }}</td><td>{{ h.status_name }}</td><td class="muted">{{ h.counts_text }}</td><td>{{ h.batches }}</td>
+<td>{{ h.longest_batch_ms }} 毫秒</td><td>{{ h.finished_at }}</td><td>{{ h.duration_ms }} 毫秒</td><td>{{ h.executed_by }}</td></tr>{% endfor %}
+</table>{% else %}<p class="muted">没有清过（缺省永久保留）。</p>{% endif %}
+</div>
+{% endblock %}
