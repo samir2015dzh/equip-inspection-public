@@ -1,0 +1,67 @@
+# 【Python 参照实现的压测，#18 起封存】针对 docker-compose.python.yml 起的 Python 版环境；Rust 版压测随后续工单补。
+# 交班峰值压测（工单 #2 范围 5）：在 docker compose 环境里实跑 300 人 / 10 分钟带照片提交，报告写进运行摘要。
+# 跑一次十几分钟，不随每次推送跑：PR 打上 load-test 标签时跑（之后该 PR 每次推送都跑），或手动触发。
+# 本机（Windows 开发机）不装 Docker，compose 方式的压测数据以本工作流在 Linux 上的结果为准。
+name: load-test
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      users:
+        description: 操作者人数
+        default: "300"
+      duration:
+        description: 提交时段（秒）
+        default: "600"
+
+jobs:
+  compose-load-test:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'load-test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      USERS: ${{ github.event.inputs.users || '300' }}
+      DURATION: ${{ github.event.inputs.duration || '600' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建并启动 docker compose
+        run: |
+          docker compose -f docker-compose.python.yml up --build -d
+          for service in main collector authelia; do
+            for i in $(seq 1 40); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose -f docker-compose.python.yml ps -q $service)")" = healthy ] && break
+              sleep 3
+            done
+          done
+          docker compose -f docker-compose.python.yml ps
+      - name: 运行环境
+        run: |
+          echo "CPU：$(nproc) 核；内存：$(free -g | awk '/Mem:/{print $2}') GB"
+          # 镜像里没有 ps，用 compose top 从宿主侧看容器进程，确认网页服务是 gunicorn 多进程
+          echo "采集端 gunicorn 进程数（含主进程）：$(docker compose -f docker-compose.python.yml top collector | grep -c gunicorn)"
+          echo "主系统 gunicorn 进程数（含主进程）：$(docker compose -f docker-compose.python.yml top main | grep -c gunicorn)"
+      - name: 压测（在 tester 容器内运行：采集端直连，管理端经网关 + Authelia 登录）
+        run: |
+          mkdir -p load-out && chmod 777 load-out
+          docker compose -f docker-compose.python.yml run --rm -v "$PWD/load-out:/out" tester python scripts/load_test.py \
+            --collector-url http://collector:5001 --main-url https://admin.equip-demo.example.com:8443 \
+            --auth-url https://auth.equip-demo.example.com:8443 --insecure \
+            --ops-key demo-only-ops-key-change-me --users "$USERS" --duration "$DURATION" \
+            --report /out/load-report.md --json /out/load-results.json \
+            --environment-note "docker compose（GitHub Actions ubuntu-latest，$(nproc) 核；压测客户端与各服务同机）"
+      - name: 取回报告
+        if: always()
+        run: |
+          [ -f load-out/load-report.md ] && cat load-out/load-report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-test-report
+          path: load-out/
+      - name: 失败时输出各服务日志
+        if: failure()
+        run: docker compose -f docker-compose.python.yml logs --no-color --tail 200
+      - name: 收尾
+        if: always()
+        run: docker compose -f docker-compose.python.yml down -v

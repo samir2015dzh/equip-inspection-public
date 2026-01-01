@@ -1,0 +1,26 @@
+{# 漏检与免检（业务规格 第 7、8 条）：漏检在本班结束 + 迟交护栏（2 小时）后才冻结判定；合格迟交晚到时改判并留痕，不删冻结记录。
+   窗口关闭只生成「未按时·待补填」提醒。免检申报按「设备 × 班次」，有申报的班次不算漏检，但例外本身有清单可查（防例外被滥用成逃检通道）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>未按时·待补填（今天与昨天）</h2>
+<table><tr><th>设备</th><th>事业部</th><th>日期</th><th>班次</th></tr>
+{% for p in pending %}<tr><td><a href="/devices/{{ p.device.id }}">{{ p.device.code }}</a> {{ p.device.name }}</td><td>{{ p.device.division }}</td><td>{{ p.day }}</td><td class="orange">{{ p.shift_name }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">没有待补填的班次。</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>漏检名单（近 {{ lookback_days }} 天，已冻结）</h2>
+<table><tr><th>设备</th><th>归属</th><th>日期</th><th>班次</th><th>冻结时间</th><th>结论</th></tr>
+{% for v in verdicts %}<tr><td><a href="/devices/{{ v.device_id }}">{{ v.code }}</a> {{ v.name }}</td><td>{{ v.division }}{% if v.team %}·{{ v.team }}{% endif %}</td><td>{{ v.biz_date }}</td><td>{{ v.shift_name }}</td><td>{{ v.frozen_at|t }}</td>
+<td>{% if v.state == 'missing' %}<span class="red">漏检</span>{% else %}<span class="orange">已改判：{{ v.overturned_to }}</span><br><span class="muted">{{ v.overturn_detail }}（{{ v.overturned_by }} {{ v.overturned_at|t }}）</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有漏检。</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>免检申报清单（近 {{ lookback_days }} 天）</h2>
+<table><tr><th>设备</th><th>日期</th><th>班次</th><th>原因</th><th>申报人</th><th>申报时间</th><th>来源</th><th>批次</th></tr>
+{% for x in exceptions %}<tr><td>{{ x.code }} {{ x.name }}</td><td>{{ x.biz_date }}</td><td>{{ x.shift_name }}</td><td>{{ x.reason }}</td><td>{{ x.declarer }}</td><td>{{ x.declared_at|t }}</td>
+<td class="{% if x.source == '事后补报' %}orange{% endif %}">{{ x.source }}</td><td>{% if x.batch_id %}批次 {{ x.batch_id }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">没有免检申报。</td></tr>{% endfor %}</table></div>
+{# 批量免检批次概览（#11 第 4 条）：按批次看范围、时段、有效/已撤销条数与提前终止记录；申报与终止在「批量免检」页 #}
+<div class="card"><h2>批量免检批次</h2>
+<table><tr><th>批次</th><th>范围</th><th>时段</th><th>原因</th><th>有效 / 已撤销</th><th>申报</th><th>提前终止</th></tr>
+{% for b in batches %}<tr><td>批次 {{ b.id }}</td><td>{{ b.scope_text }}</td><td>{{ b.first_label }} ~ {{ b.last_label }}</td><td>{{ b.reason }}</td>
+<td>{{ b.active }} / {{ b.revoked }}</td><td>{{ b.created_by }} {{ b.created_at|t }}</td>
+<td>{% for t in b.terminations %}{{ t.device_code or "整批" }} 自 {{ t.from_label }} 起撤销 {{ t.revoked_count }} 条（{{ t.note }}）<br>{% endfor %}</td></tr>
+{% else %}<tr><td colspan="7" class="muted">没有批量免检批次。</td></tr>{% endfor %}</table>
+{% if can.declare_shift_exceptions %}<p><a href="/exemption-batches">去「批量免检」页申报或提前终止</a></p>{% endif %}</div>
+{% endblock %}

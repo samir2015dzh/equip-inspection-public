@@ -1,0 +1,57 @@
+{# 主系统页面框架：顶部导航按权限显示；flash 消息在动作发生的页面顶部当场呈现（规格说明 易用性要求）。 #}
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}设备点检主系统{% endblock %}（原型）</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#f4f6f8;color:#222}
+.top{background:#14406b;color:#fff;padding:10px 16px}
+.top a{color:#cfe3ff;margin-right:12px;text-decoration:none;white-space:nowrap}
+.wrap{max-width:1180px;margin:0 auto;padding:16px}
+.card{background:#fff;border-radius:10px;padding:16px;margin-bottom:14px;box-shadow:0 1px 3px #ccc}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:5px 7px;font-size:14px;text-align:left;vertical-align:top}
+th{background:#eef3f8}.red{color:#c62828;font-weight:bold}.orange{color:#e65100}.green{color:#2e7d32}.grey{color:#888}
+input,select,textarea{padding:6px;border:1px solid #bbb;border-radius:6px}
+button{padding:7px 13px;background:#1565c0;color:#fff;border:0;border-radius:7px;cursor:pointer}
+button.secondary{background:#607d8b}
+.flash{padding:10px 12px;border-radius:8px;margin-bottom:12px}
+.flash.ok{background:#e6f4ea;border:1px solid #a5d6a7}.flash.error{background:#fdecea;border:1px solid #ef9a9a}.flash.warn{background:#fff8e1;border:1px solid #ffe082}
+.muted{color:#777;font-size:13px}.tag{display:inline-block;padding:1px 7px;border-radius:9px;background:#eee;font-size:12px}
+span.tag.trial{background:#fff176;color:#5d4037;font-weight:bold}td.cell-red{background:#fdecea}td.cell-yellow{background:#fff8e1}td.cell-grey{background:#e0e0e0;color:#888}
+.inline{display:inline}
+.linkbar{padding:9px 16px;font-weight:bold}.linkbar.down{background:#c62828;color:#fff}.linkbar.skew{background:#e65100;color:#fff}
+.linkbar a{color:#fff}
+</style></head><body>
+{% if account %}
+<div class="top"><b>设备点检主系统（内网·原型）</b>　{{ account.display_name or account.username }}（{{ account.role }}{% if account.divisions %}·{{ account.divisions|join('、') }}{% endif %}）
+{% if account.source == '应急登录' %}<span class="tag" style="background:#c62828;color:#fff">应急登录（仅开发/应急，默认关闭）</span>{% endif %}<br>
+<a href="{{ url_for('monitoring.dashboard') }}">完成情况</a>
+<a href="{{ url_for('monitoring.reports') }}">日/周/月报</a>
+<a href="{{ url_for('monitoring.matrix') }}">点检月矩阵</a>
+<a href="{{ url_for('review.flags') }}">标红待复核</a>
+<a href="{{ url_for('review.abnormal') }}">异常事件</a>
+<a href="{{ url_for('review.submissions') }}">点检记录</a>
+<a href="{{ url_for('review.exceptions') }}">班次例外</a>
+<a href="{{ url_for('review.notifications') }}">通知</a>
+<a href="{{ url_for('admin.devices') }}">设备名单</a>
+<a href="{{ url_for('admin.teams') }}">班组</a>
+<a href="{{ url_for('admin.templates') }}">点检模板</a>
+{% if can('manage_qr_codes') %}<a href="{{ url_for('admin.labels') }}">二维码标签</a>{% endif %}
+{% if can('monthly_package') %}<a href="{{ url_for('monitoring.monthly') }}">月汇总包</a>{% endif %}
+{% if can('view_ferry_log') %}<a href="{{ url_for('monitoring.ferry_log') }}">摆渡导入</a>{% endif %}
+{% if can('handle_held_records') or held_pending %}<a href="{{ url_for('review.held_list') }}">拦截待处理{% if held_pending %}<span class="tag" style="background:#c62828;color:#fff">{{ held_pending }}</span>{% endif %}</a>{% endif %}
+{% if can('view_queue') %}<a href="{{ url_for('monitoring.queue') }}">队列</a>{% endif %}
+{% if can('manage_identities') %}<a href="{{ url_for('admin.identities') }}">身份映射</a>{% endif %}
+{% if can('manage_api_tokens') %}<a href="{{ url_for('admin.api_tokens') }}">API 令牌</a>{% endif %}
+{% if can('manage_backup') %}<a href="{{ url_for('backup.overview') }}">备份与恢复</a>{% endif %}
+{% if can('view_audit') %}<a href="{{ url_for('governance.audit') }}">操作留痕</a>{% endif %}
+{% if can('pilot_reconcile') %}<a href="{{ url_for('governance.pilot') }}">试点对账</a>{% endif %}
+<a href="{{ url_for('monitoring.logout') }}">退出</a></div>
+{# 工单 #8 第 4 条：摆渡链路中断红条、双端时钟偏移告警，所有登录账号都看得到 #}
+{% if ferry_status and ferry_status.state == 'down' %}<div class="linkbar down">摆渡链路中断：已 {{ ferry_status.silent_minutes }} 分钟没收到采集端心跳（超过 {{ ferry_status.timeout_minutes }} 分钟即告警，最后一次 {{ ferry_status.last_at.strftime('%m-%d %H:%M') }}）。中断期间暂停判漏检，链路恢复、积压导入完后自动补判。{% if can('view_ferry_log') %}<a href="{{ url_for('monitoring.ferry_log') }}">查看摆渡状态</a>{% endif %}</div>{% endif %}
+{% if ferry_status and ferry_status.skew_alarm %}<div class="linkbar skew">双端时钟偏移告警：{{ ferry_status.skew_alarm }}（允许 ±{{ ferry_status.skew_limit }} 秒），按时/逾期判定可能受影响，请校准两端服务器时间。</div>{% endif %}
+{% endif %}
+<div class="wrap">
+{% with messages = get_flashed_messages(with_categories=true) %}{% for category, text in messages %}
+<div class="flash {{ category }}">{{ text }}</div>{% endfor %}{% endwith %}
+{% block body %}{% endblock %}
+</div></body></html>

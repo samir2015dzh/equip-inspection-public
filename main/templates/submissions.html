@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>点检记录（最近 200 条版本）</h3>
+<p>{% if queried_only %}<a href="{{ url_for('review.submissions') }}">看全部</a>｜<b>只看有疑问（未跟进）</b>{% else %}<b>全部</b>｜<a href="{{ url_for('review.submissions', queried=1) }}">只看有疑问（未跟进）</a>{% endif %}</p>
+<table><tr><th>日期</th><th>班次</th><th>设备</th><th>签名</th><th>服务器收到</th><th>本版时效</th><th>版本</th><th>异常项</th><th>证据等级</th><th></th></tr>
+{% for s in rows %}<tr><td>{{ s.biz_date }}</td><td>{{ shift_name(s.shift_key) }}</td><td>{{ s.code }} {{ s.name }}</td><td>{{ s.signer }}</td>
+<td>{{ s.received_at[5:16]|replace('T',' ') }}</td><td>{{ timing_names.get(s.timing, s.timing) }}</td>
+<td>{% if s.record_state=='supplement' %}<span class="tag orange">异常补充上报</span>{% else %}第{{ s.version }}版{% if s.source != '采集端' %} <span class="tag orange">{{ s.source }}</span>{% endif %}{% if s.record_state!='current' %}<span class="grey">（已被新版取代）</span>{% endif %}{% endif %}{% if s.trial_run %} <span class="tag trial">临时试车</span>{% endif %}</td>
+<td>{% if abnormal_counts.get(s.id) %}<span class="red">{{ abnormal_counts[s.id] }}</span>{% else %}—{% endif %}</td>
+<td class="{{ 'red' if s.evidence_level=='待复核' else ('green' if s.evidence_level=='强' else 'grey') }}">{{ s.evidence_level or '校验中' }}</td>
+<td><a href="{{ url_for('review.submission_detail', submission_id=s.id) }}">详情</a>{% if s.id in open_queries %} <span class="tag orange">有疑问</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="10" class="muted">暂无记录</td></tr>{% endfor %}</table>
+<p class="muted">证据等级：强=EXIF 拍摄时间吻合；中=EXIF 缺失但指纹不重复；待复核=指纹重复或时间冲突。铭牌编号 OCR 未接入（桩），编号核对靠人工看照片。
+同设备同班次只有一条记录，多次提交是它的多个版本；跨班后填错的由设备员/设备部门/管理员在详情页「后台更正」。</p></div>{% endblock %}

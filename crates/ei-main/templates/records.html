@@ -1,0 +1,12 @@
+{# 点检记录列表：每个版本一行（业务规格 第 5 条：每次修改都留版本）；补充上报单列标注。事业部设备员只看本事业部。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>点检记录</h2>
+<form method="get" action="/records">设备编号/名称/签名 <input name="q" value="{{ keyword }}"> 日期 <input type="date" name="date" value="{{ date }}"> <button class="secondary">筛选</button>
+<span class="muted">最多显示最近 {{ limit }} 条</span></form>
+<p>{% if queried_only %}<a href="/records">看全部</a>｜<b>只看有疑问（未跟进）</b>{% else %}<b>全部</b>｜<a href="/records?queried=1">只看有疑问（未跟进）</a>{% endif %}</p>
+<table style="margin-top:10px"><tr><th>记录</th><th>设备</th><th>日期</th><th>班次</th><th>版本</th><th>签名</th><th>收到时间</th><th>时效</th><th>证据等级</th></tr>
+{% for r in rows %}<tr><td><a href="/records/{{ r.id }}">#{{ r.id }}</a>{% if r.trial_run %} <span class="tag trial">试车</span>{% endif %}{% if r.open_query %} <span class="tag orange">有疑问</span>{% endif %}</td><td>{{ r.code }} {{ r.name }}</td><td>{{ r.biz_date }}</td><td>{{ r.shift_name }}</td>
+<td>{% if r.record_state == 'supplement' %}补充上报{% else %}v{{ r.version }} {{ r.state_name }}{% endif %}</td><td>{{ r.signer }}</td><td>{{ r.received_at|t }}</td>
+<td class="{% if r.timing == 'late' %}orange{% endif %}">{{ r.timing_name }}</td><td class="{% if r.evidence == '待复核' %}red{% endif %}">{{ r.evidence }}</td></tr>
+{% else %}<tr><td colspan="9" class="muted">没有记录。</td></tr>{% endfor %}</table></div>
+{% endblock %}

@@ -1,0 +1,53 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>设备名单（点检系统单独维护）</h3>
+<form method="get">筛选：班组 <select name="team"><option value="">全部</option>{% for t in teams %}<option {% if filters.team==t.name %}selected{% endif %}>{{ t.name }}</option>{% endfor %}</select>
+类别 <select name="category"><option value="">全部</option>{% for c in categories %}<option {% if filters.category==c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+模板 <select name="template_id"><option value="">全部</option>{% for t in templates %}<option value="{{ t.id }}" {% if filters.template_id==t.id|string %}selected{% endif %}>{{ t.name }}</option>{% endfor %}</select>
+<button class="secondary">筛选</button></form>
+<table style="margin-top:8px"><tr><th><input type="checkbox" onclick="document.querySelectorAll('input[name=device_ids]').forEach(function(b){b.checked=event.target.checked})"></th>
+<th>编号</th><th>名称</th><th>事业部</th><th>班组</th><th>类别</th><th>应检班次</th><th>今日状态</th><th>模板</th><th></th></tr>
+{% for r in rows %}<tr><td><input type="checkbox" name="device_ids" form="batch-form" value="{{ r.device.id }}"></td>
+<td>{{ r.device.code }}</td><td>{{ r.device.name }}</td><td>{{ r.device.division }}</td><td>{{ r.device.team or '' }}</td><td>{{ r.device.category or '' }}</td>
+<td>{{ r.plan }}{% if r.pending %}<br><span class="tag orange">{{ r.pending.effective_date }} 起改为 {{ r.pending_names }}</span>{% endif %}</td>
+<td>{{ r.status }}{% if r.device.retired_at %} <span class="tag">已停用</span>{% endif %}</td><td>{{ template_names.get(r.device.template_id, '（未绑定）') }}</td>
+<td><a href="{{ url_for('admin.device_detail', device_id=r.device.id) }}">详情/状态</a> <a href="{{ url_for('review.submissions', device=r.device.id) }}">记录</a></td></tr>
+{% else %}<tr><td colspan="10" class="muted">没有设备</td></tr>{% endfor %}</table></div>
+
+{% if can('set_shift_plan') or can('manage_teams') %}
+<div class="card"><h3>批量设置</h3>
+<form id="batch-form" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p><b>① 选范围：</b>
+<label><input type="radio" name="dimension" value="checked" checked>上表勾选的设备</label>
+<label><input type="radio" name="dimension" value="division">按事业部</label>
+<label><input type="radio" name="dimension" value="category">按类别</label>
+<label><input type="radio" name="dimension" value="template">按模板</label>
+<label><input type="radio" name="dimension" value="team">按班组</label>
+<select name="dimension_value"><option value="">（按勾选时不用选）</option>
+<optgroup label="事业部">{% for d in divisions %}<option value="{{ d }}">{{ d }}</option>{% endfor %}</optgroup>
+<optgroup label="类别">{% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</optgroup>
+<optgroup label="模板">{% for t in templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</optgroup>
+<optgroup label="班组">{% for t in teams %}<option value="{{ t.division }}|{{ t.name }}">{{ t.division }}/{{ t.name }}</option>{% endfor %}</optgroup>
+</select></p>
+{% if can('set_shift_plan') %}<p><b>② 应检班次：</b>{% for key in shift_keys %}<label><input type="checkbox" name="shifts" value="{{ key }}" checked>{{ shift_name(key) }}</label> {% endfor %}
+生效日 <input type="date" name="effective_date" value="{{ earliest }}" min="{{ earliest }}"> 说明 <input name="note" placeholder="如：乙班组改两班倒">
+<button formaction="{{ url_for('admin.device_batch_shift_plan') }}">批量设置应检班次</button>
+<span class="muted">生效日最早今天：今天尚未出结论的班次立即按新班次判定，已提交、已判漏检、已申报例外的班次不追溯改写；单台细调在「详情」页。</span></p>{% endif %}
+{% if can('manage_teams') %}<p><b>② 归属班组：</b><select name="team"><option value="">（移出班组）</option>{% for t in teams %}<option value="{{ t.name }}">{{ t.division }}/{{ t.name }}</option>{% endfor %}</select>
+<button formaction="{{ url_for('admin.device_batch_team') }}">批量归属班组</button></p>{% endif %}
+</form></div>{% endif %}
+
+{% if can('maintain_device_list') %}
+<div class="card"><h3>新增设备</h3><form method="post" action="{{ url_for('admin.device_add') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+编号 <input name="code" required size="8"> 名称 <input name="name" required>
+事业部 {% if scope_divisions() and scope_divisions()|length == 1 %}<b>{{ scope_divisions()[0] }}</b>{% elif scope_divisions() %}<select name="division">{% for d in scope_divisions() %}<option>{{ d }}</option>{% endfor %}</select>{% else %}<input name="division" required list="division-list" size="10"><datalist id="division-list">{% for d in divisions %}<option value="{{ d }}">{% endfor %}</datalist>{% endif %}
+班组 <select name="team"><option value="">无</option>{% for t in teams %}<option value="{{ t.name }}">{{ t.division }}/{{ t.name }}</option>{% endfor %}</select>
+类别 <input name="category" size="8"> 模板 <select name="template_id">{% for t in templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
+应检班次 {% for key in shift_keys %}<label><input type="checkbox" name="shifts" value="{{ key }}" checked>{{ shift_name(key) }}</label>{% endfor %}
+<button>新增</button> <span class="muted">新设备默认三班全检</span></form></div>
+<div class="card"><h3>Excel 导入设备名单</h3><form method="post" action="{{ url_for('admin.device_import') }}" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="file" name="file" accept=".xlsx" required> <button>上传并预检</button>
+<p class="muted">列：设备编号/设备名称/事业部/班组/类别/应检班次（早,中,晚）/状态（在用/闲置/封存/停运）/绑定模板。
+<b>两步导入</b>：上传后先出预检结果（新增 / 更新 / 错误逐行列出，错误行可下载），确认后才提交，逐行结果可查。
+新编号按整行建档；<b>已存在的编号只更新名称、类别、班组</b>，应检班次、绑定模板、设备状态与二维码一律不覆盖（改它们请用设备详情页或批量设置）；
+事业部与现档不同的行不导入（调拨请在设备详情页办理）。编号原属已报废设备的，新建独立档案、旧档案不动。</p></form></div>
+{% endif %}{% endblock %}

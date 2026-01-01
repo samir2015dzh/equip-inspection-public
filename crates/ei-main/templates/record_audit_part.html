@@ -1,0 +1,27 @@
+{# 记录详情页的「更正留痕、有疑问、后台更正」三块（业务规格 第 5 条，#4 第 2 条②③）。由 record_detail.html 引入，
+   数据在 audit 键下（web/pages_audit.rs::record_detail_extras）。文案沿用 Python submission_detail.html。 #}
+{% if audit.corrections %}<div class="card"><h3>后台更正 / 期后修订留痕</h3><table><tr><th>时间</th><th>类型</th><th>更正人</th><th>原因</th><th>原值 → 新值</th></tr>
+{% for c in audit.corrections %}<tr><td>{{ c.corrected_at|t }}</td><td>{{ c.kind }}</td><td>{{ c.corrector }}</td><td>{{ c.reason }}</td><td>{{ c.changes|replace('\n', '；') }}</td></tr>{% endfor %}</table></div>{% endif %}
+
+<div class="card"><h3>有疑问（不阻塞统计，供复核跟进）</h3>
+{% for q in audit.queries %}<p>{% if q.resolved_at %}<span class="green">已跟进</span>{% else %}<span class="tag orange">有疑问</span>{% endif %} {{ q.note }} <span class="muted">— {{ q.raised_by }} {{ q.raised_at|t }}</span>
+{% if q.resolved_at %}<br>跟进结论：{{ q.resolution }} <span class="muted">— {{ q.resolved_by }} {{ q.resolved_at|t }}</span>
+{% elif can.query_records %}<form method="post" action="/queries/{{ q.id }}/resolve" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input name="resolution" required placeholder="跟进结论" size="30"> <button class="secondary">跟进完毕</button></form>{% endif %}</p>
+{% else %}<p class="muted">没有疑问标记。</p>{% endfor %}
+{% if can.query_records %}<form method="post" action="/records/{{ s.id }}/query"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input name="note" required size="50" placeholder="如：油压与上一班差异大，请班组长核实"> <button class="secondary">标记有疑问</button></form>{% endif %}</div>
+
+{% if audit.is_current and can.correct_records %}
+<div class="card"><h3>后台更正</h3>
+{% if audit.correction_problem %}<p class="muted">{{ audit.correction_problem }}</p>
+{% else %}<p class="muted">跨班后记录填错时在此直接更正：生成新版本，原值/新值/更正人/原因全部留痕，旧版本保留；
+涉及正常↔异常的项会重算异常事件；把异常改回正常会重置本班复核状态；数值超限按原记录固化的阈值（模板 v{{ s.template_version }}）重判。
+已判漏检的班次没有记录可改，只能走事后补报。</p>
+<form method="post" action="/records/{{ s.id }}/correct"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<table><tr><th>点检项</th><th>结果</th><th>实测值/记录</th><th>说明</th></tr>
+{% for it in items %}{% if it.item_id is not none %}<tr><td>{{ it.item_name }}</td>
+<td><label><input type="radio" name="status_{{ it.item_id }}" value="normal" {% if not it.abnormal %}checked{% endif %}>正常</label>
+<label class="red"><input type="radio" name="status_{{ it.item_id }}" value="abnormal" {% if it.abnormal %}checked{% endif %}>异常</label></td>
+<td><input name="value_{{ it.item_id }}" value="{{ it.value }}" size="10"></td><td><input name="note_{{ it.item_id }}" value="{{ it.note }}" size="30"></td></tr>{% endif %}{% endfor %}</table>
+<p>原因（必填） <input name="reason" required size="50" placeholder="如：经班组长核实，油压实测 0.5 被误填为 5"> <button>提交更正</button></p></form>{% endif %}</div>{% endif %}

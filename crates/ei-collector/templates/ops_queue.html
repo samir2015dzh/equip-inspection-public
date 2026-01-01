@@ -1,0 +1,11 @@
+{# 采集端打包队列状态页（运维用，需运维口令；#2 范围 1，沿用 Python 版 ops_queue.html）：待处理条数、最老一条等待多久、
+   失败列表与重试；重试结果在页面顶部提示。 #}
+{% extends "base.html" %}{% block body %}<div class="card"><h2>采集端打包队列</h2>
+{% if notice %}<div class="ok">{{ notice }}</div>{% endif %}
+<p>待处理 <b>{{ stats.pending }}</b> 条｜处理中 {{ stats.running }} 条｜失败待重试 <b{% if stats.failed %} style="color:#c62828"{% endif %}>{{ stats.failed }}</b> 条｜近 7 天已完成 {{ stats.done }} 条</p>
+<p>最老一条等待：{% if stats.pending or stats.running %}<b>{{ stats.oldest_wait_seconds|round|int }} 秒</b>{% else %}无积压{% endif %}</p>
+{% if stats.failed_tasks %}<h3>失败任务</h3><p class="muted">失败任务的数据和照片都还在，点「重试」放回队列即可；连续失败通常是磁盘满或摆渡目录不可写，先排除原因再重试。</p>
+<table><tr><th>编号</th><th>内容</th><th>尝试</th><th>原因</th><th></th></tr>
+{% for t in stats.failed_tasks %}<tr><td>{{ t[0] }}</td><td>{{ t[2] }}</td><td>{{ t[3] }} 次</td><td>{{ t[4] }}</td>
+<td><form method="post" action="/ops/queue/{{ t[0] }}/retry"><input type="hidden" name="key" value="{{ key }}"><button type="submit" class="small">重试</button></form></td></tr>{% endfor %}</table>
+{% endif %}<p class="muted">本页刷新即更新。</p></div>{% endblock %}

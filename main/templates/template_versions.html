@@ -1,0 +1,17 @@
+{# 模板历史版本（工单 #10 第 1 条）：只读。每版的版本号、发布人、发布时刻、来源、变更摘要、引用它的记录条数，
+   点开看该版全部点检项（快照，不随现行模板变化）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>{{ template.name }}：历史版本（只读）</h3>
+<p class="muted">现行 v{{ template.current_version }}｜<a href="{{ url_for('admin.templates') }}">返回模板清单</a>｜
+每条点检记录固化了填写时所用的版本号与各项当时的标准、阈值和判定结果，改模板不会重算历史记录。</p>
+<table><tr><th>版本</th><th>生效时刻</th><th>发布人</th><th>来源</th><th>引用记录</th><th>变更摘要</th></tr>
+{% for row in versions %}<tr{% if chosen and row.version_no == chosen.version_no %} style="background:#e3f2fd"{% endif %}>
+<td><a href="{{ url_for('admin.template_versions', template_id=template.id, v=row.version_no) }}">v{{ row.version_no }}</a>{% if row.version_no == template.current_version %} <span class="tag">现行</span>{% endif %}</td>
+<td>{% if row.source == epoch_source %}版本化之前已在用{% else %}{{ row.effective_at[:16]|replace('T', ' ') }}{% endif %}</td>
+<td>{{ row.created_by }}</td><td>{{ row.source }}</td><td>{{ usage.get(row.version_no, 0) }} 条</td>
+<td style="white-space:pre-line">{{ row.change_summary }}</td></tr>{% endfor %}</table></div>
+{% if chosen %}<div class="card"><h3>v{{ chosen.version_no }} 的点检项（{{ chosen_items|length }} 项）</h3>
+<table><tr><th>序号</th><th>编号</th><th>部位</th><th>项目</th><th>标准</th><th>方法</th><th>填法</th><th>正常范围</th><th>必填</th></tr>
+{% for it in chosen_items %}<tr><td>{{ it.seq }}</td><td class="muted">#{{ it.id }}</td><td>{{ it.part }}</td><td>{{ it.name }}</td><td>{{ it.standard }}</td><td>{{ it.method }}</td>
+<td>{{ fill_kind_names.get(it.fill_kind, it.fill_kind) }}</td><td>{{ range_text(it) or '—' }}</td><td>{{ '是' if it.required else '' }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

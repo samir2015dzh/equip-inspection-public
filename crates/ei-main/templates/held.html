@@ -1,0 +1,13 @@
+{# 拦截待处理（#8 第 2 条）：作废令牌在作废时刻之后才收妥的提交，导入层不入账、原样进待处理区；
+   事业部设备员/设备部门核实后「放行」（按原样走完整导入入账）或「作废」（不入账、留档）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>拦截待处理</h2>
+<table><tr><th>设备</th><th>种类</th><th>拦截原因</th><th>拦截时间</th><th>状态</th><th>处理</th></tr>
+{% for h in rows %}<tr><td>{{ h.code }} {{ h.name }}</td><td>{{ h.record_kind }}</td><td>{{ h.reason }}</td><td>{{ h.held_at|t }}</td>
+<td>{% if h.state == 'pending' %}<span class="red">待处理</span>{% elif h.state == 'released' %}已放行入账{% else %}已作废{% endif %}
+{% if h.handled_at %}<br><span class="muted">{{ h.handled_by }} {{ h.handled_at|t }}：{{ h.handle_note }}</span>{% endif %}</td>
+<td>{% if h.state == 'pending' and can.handle_held_records %}<form method="post" action="/held/{{ h.id }}/release" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input name="note" placeholder="处理说明（必填）" size="14"> <button>放行入账</button></form>
+<form method="post" action="/held/{{ h.id }}/void" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="note" placeholder="处理说明（必填）" size="14"> <button class="danger">作废</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有被拦截的记录。</td></tr>{% endfor %}</table></div>
+{% endblock %}

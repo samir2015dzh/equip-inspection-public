@@ -1,0 +1,36 @@
+{% extends "base.html" %}{% block body %}
+{# 工单 #8 第 4 条：链路状态（心跳、积压、双端时钟比对、最近中断与补判） #}
+<div class="card"><h3>摆渡链路状态</h3>
+{% if link.state == 'unknown' %}<p class="orange">尚未收到采集端心跳。采集端升级到带心跳的版本后，这里会显示链路是否通畅；在此之前漏检判定照常进行，不受链路状态影响。</p>
+{% else %}
+<p>{% if link.state == 'down' %}<span class="red">链路中断</span>：已 {{ link.silent_minutes }} 分钟没收到心跳，暂停判漏检，恢复并导完积压后自动补判。
+{% else %}<span class="green">链路通畅</span>：{{ link.silent_minutes }} 分钟前收到最近一次心跳。{% endif %}
+<span class="muted">心跳超过 {{ link.timeout_minutes }} 分钟没到就告警。</span></p>
+<p>采集端积压待打包 {{ link.backlog }} 条{% if link.failed %}，<span class="red">打包失败 {{ link.failed }} 条</span>（请到采集端查看）{% endif %}。</p>
+<p>双端时钟比对：{% if link.skew_alarm %}<span class="red">{{ link.skew_alarm }}</span>，超过允许的 ±{{ link.skew_limit }} 秒，请校准两端服务器时间。
+{% elif link.skew_low is none and link.skew_high is none %}<span class="muted">暂无足够数据比对（采集端还没应用过配置包）。</span>
+{% else %}<span class="green">正常</span>（允许 ±{{ link.skew_limit }} 秒）。{% endif %}
+<span class="muted">两端只靠摆渡传话，只能算出时钟差的范围；摆渡越慢范围越宽，只在整个范围都超限时才告警。</span></p>
+{% endif %}
+{% if outages %}<table><tr><th>中断开始</th><th>发现时间</th><th>恢复时间</th><th>补判漏检</th></tr>
+{% for o in outages %}<tr><td>{{ o.down_since[:16]|replace('T',' ') }}</td><td>{{ o.detected_at[:16]|replace('T',' ') }}</td>
+<td>{{ (o.recovered_at or '')[:16]|replace('T',' ') or '未恢复' }}</td>
+<td>{% if o.rejudged_at %}{{ o.rejudge_detail }}{% elif o.recovered_at %}<span class="orange">等积压导入完后补判</span>{% else %}—{% endif %}</td></tr>{% endfor %}</table>{% endif %}
+</div>
+<div class="card"><h3>摆渡导入记录</h3>
+<p>每个摆渡包导入前都校验：格式与包头 → 长度与 SHA-256 校验和 → 认证解密 → 包编号一致。任何一项不过整包拒收，移入隔离区（数据目录 ferry-rejected），不会部分导入。
+一个包里可以有多条记录，每条按记录编号去重、单独导入：同一条记录重复送达只入账一次；用作废二维码提交的记录进<a href="{{ url_for('review.held_list') }}">拦截区</a>，不影响同包其他记录。</p>
+<form method="post" action="{{ url_for('monitoring.ferry_import_now') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>立即导入摆渡包</button></form>
+{% if can('publish_config') %}<form method="post" action="{{ url_for('monitoring.ferry_publish_config') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="secondary">重发采集端配置包</button></form>{% endif %}
+<table style="margin-top:10px"><tr><th>处理时间</th><th>结果</th><th>种类</th><th>文件</th><th>说明</th></tr>
+{% for r in rows %}<tr><td>{{ r.processed_at }}</td>
+<td class="{{ 'red' if r.result in ('rejected', 'held') else ('grey' if r.result=='duplicate' else 'green') }}">{{ {'imported':'已导入','rejected':'拒收','duplicate':'重复包','held':'作废令牌拦截待处理'}.get(r.result, r.result) }}</td>
+<td>{{ r.kind or '' }}</td><td class="muted">{{ r.filename }}</td><td>{{ r.detail }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">暂无记录</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>逐条记录结果（最近 200 条）</h3>
+<table><tr><th>处理时间</th><th>结果</th><th>记录种类</th><th>记录编号</th><th>来自包</th><th>说明</th></tr>
+{% for r in records %}<tr><td>{{ r.processed_at }}</td>
+<td class="{{ 'red' if r.result in ('rejected', 'held') else ('grey' if r.result=='duplicate' else 'green') }}">{{ {'imported':'已入账','rejected':'拒收','duplicate':'重复，已忽略','held':'作废令牌拦截'}.get(r.result, r.result) }}{% if r.out_of_order %}<br><span class="orange">迟到包，已从迟到点起重算</span>{% endif %}</td>
+<td>{{ record_kind_names.get(r.record_kind, r.record_kind) }}</td><td class="muted">{{ r.submission_uuid[:8] }}…</td>
+<td class="muted">{{ r.filename }}</td><td>{{ r.detail }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">暂无记录</td></tr>{% endfor %}</table></div>{% endblock %}

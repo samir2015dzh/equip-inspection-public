@@ -1,0 +1,27 @@
+{# 设备名单导入两步预检（工单 #11 第 2 条）：预检汇总 + 逐行动作；确认提交 / 放弃；提交后逐行结果。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>设备名单导入 · 批次 {{ batch.id }}（{{ batch.filename }}）</h3>
+<p>状态：<b>{{ state_names[batch.state] }}</b>｜预检人：{{ batch.created_by }} {{ batch.created_at[:16]|replace('T',' ') }}
+{% if batch.committed_at %}｜提交：{{ batch.committed_by }} {{ batch.committed_at[:16]|replace('T',' ') }}{% endif %}</p>
+<p>预检结果：<b class="green">新增 {{ counts['新增'] }}</b>　<b>更新 {{ counts['更新'] }}</b>　无变化 {{ counts['无变化'] }}　<b class="{{ 'red' if counts['错误'] else '' }}">错误 {{ counts['错误'] }}</b>
+{% if counts['错误'] %}　<a href="{{ url_for('admin.device_import_errors', batch_id=batch.id) }}">下载错误行（Excel，带原因）</a>{% endif %}</p>
+{% if previewed %}
+<p class="muted">已存在的编号只更新名称、类别、班组；应检班次、绑定模板、设备状态与二维码不覆盖（下表「已忽略」列写明）。错误行不导入；提交时按当时的数据再核一遍，逐行各自成败，结果留在本页可查。</p>
+<form method="post" action="{{ url_for('admin.device_import_batch', batch_id=batch.id) }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="commit">
+<button>确认提交（新增 {{ counts['新增'] }} 台、更新 {{ counts['更新'] }} 台{% if counts['错误'] %}；{{ counts['错误'] }} 行错误不导入{% endif %}）</button></form>
+<form method="post" action="{{ url_for('admin.device_import_batch', batch_id=batch.id) }}" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="discard">
+<button class="secondary">放弃，不导入</button></form>
+{% endif %}
+<p><a href="{{ url_for('admin.devices') }}">返回设备名单</a></p></div>
+
+{% if results %}<div class="card"><h3>提交结果（逐行）</h3>
+<table><tr><th>Excel 行</th><th>设备编号</th><th>动作</th><th>结果</th><th>说明</th></tr>
+{% for r in results %}<tr><td>{{ r.line }}</td><td>{{ r.code }}</td><td>{{ r.action }}</td>
+<td>{% if r.ok %}<span class="green">成功</span>{% else %}<span class="red">未导入</span>{% endif %}</td><td>{{ r.detail }}</td></tr>{% endfor %}</table></div>{% endif %}
+
+<div class="card"><h3>预检明细（逐行）</h3>
+<table><tr><th>Excel 行</th><th>设备编号</th><th>动作</th><th>改动 / 原因</th><th>已忽略（不覆盖）</th><th>提示</th></tr>
+{% for r in rows %}<tr><td>{{ r.line }}</td><td>{{ r.code }}</td>
+<td class="{{ 'red' if r.action == action_error else ('green' if r.action == '新增' else '') }}">{{ r.action }}</td>
+<td>{% if r.action == action_error %}<span class="red">{{ r.error }}</span>{% elif r.action == '新增' %}{{ r.device.name or '' }}（{{ r.device.division }}{% if r.device.team %}/{{ r.device.team }}{% endif %}）{% else %}{% for c in r.changes %}{{ c.label }}「{{ c.old }}」→「{{ c.new }}」{% if not loop.last %}；{% endif %}{% else %}—{% endfor %}{% endif %}</td>
+<td>{{ r.ignored|join('；') }}</td><td>{{ r.notes|join('；') }}</td></tr>{% endfor %}</table></div>{% endblock %}

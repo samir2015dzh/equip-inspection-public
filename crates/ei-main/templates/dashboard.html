@@ -1,0 +1,13 @@
+{# 完成情况（首页）：今日按「设备 × 班次」的状态（业务规格 第 6、7 条）。窗口关闭只提醒待补填，
+   本班结束 + 迟交护栏 2 小时后才冻结判漏检；摆渡未确认送达前显示「待摆渡确认」（#8 第 4 条）。 #}
+{% extends "base.html" %}{% block body %}
+{% if todo %}{% include "workbench_cards.html" %}{% endif %}{# #20 三期：首页最上面「一屏待办」（#12 第 9、10 条，工作台块） #}
+{% if backup_alert %}<div class="flash error">数据备份已连续失败 {{ backup_alert.consecutive_failures }} 次（最近一次：{{ backup_alert.last_failure }}），请管理员到「备份与恢复」页处理。</div>{% endif %}
+<div class="card"><h2>今日完成情况（{{ today }}）</h2>
+<p class="muted">按「设备 × 班次」统计，不按人。点检归属按班次起始日（晚班 00:00 起的班归当日）。
+{% for c in counts %}<span class="tag">{{ c.label }} {{ c.count }}</span> {% endfor %}</p>
+<table><tr><th>设备编号</th><th>名称</th><th>事业部</th><th>班组</th>{% for s in shifts %}<th>{{ s.name }}<br><span class="muted">{{ s.span }}</span></th>{% endfor %}</tr>
+{% for r in rows %}<tr><td><a href="/devices/{{ r.device.id }}">{{ r.device.code }}</a></td><td>{{ r.device.name }}</td><td>{{ r.device.division }}</td><td>{{ r.device.team }}</td>
+{% for c in r.cells %}<td class="{{ c.style }}">{{ c.label }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="7" class="muted">当前账号范围内还没有设备。</td></tr>{% endfor %}</table></div>
+{% endblock %}

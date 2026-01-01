@@ -1,0 +1,79 @@
+# 自动验证（#18 起以 Rust 版为主）：
+#   rust-tests-and-local-smoke：cargo test 全量 + 本地进程方式端到端冒烟（ei-smoke --local）+ 恢复演练（ei-smoke --restore-drill，#19）；
+#   compose-smoke：docker compose 起 Rust 版双端 + Authelia 网关，在 tester 容器里经网关跑同一个冒烟程序；
+#   python-reference：Python 参照实现的测试与本地冒烟（行为标尺，Python 代码不再加功能，但保持可跑以便对照）。
+# 本机（Windows 开发机）不装 Docker，Linux 与 compose 部分以本工作流的结果为准。
+name: verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rust-tests-and-local-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 工具链版本
+        run: cargo --version && rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: 单元与流程测试（cargo test 全量）
+        run: cargo test --workspace --locked
+      - name: 构建发行版二进制
+        run: cargo build --release --locked -p ei-app -p ei-smoke
+      - name: 本地进程方式端到端冒烟
+        run: target/release/ei-smoke --local --bin target/release/equip-inspection --sample-dir sample
+      - name: 恢复演练（备份 → 恢复 → 摆渡包重放对账 → 冒烟 → 干净环境命令行恢复 → 冒烟，#7 第 5 条）
+        run: target/release/ei-smoke --restore-drill --bin target/release/equip-inspection --sample-dir sample
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建并启动 docker compose
+        run: |
+          docker compose up --build -d
+          for service in main collector authelia; do
+            for i in $(seq 1 60); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q $service)")" = healthy ] && break
+              sleep 3
+            done
+          done
+          docker compose ps -a
+      - name: 端到端冒烟（对 compose 环境：管理端经网关 + Authelia 登录，采集端直连；在 tester 容器内运行）
+        run: |
+          docker compose run --rm tester ei-smoke \
+            --collector-url http://collector:5001 --main-url https://admin.equip-demo.example.com:8443 \
+            --auth-url https://auth.equip-demo.example.com:8443 --insecure
+      - name: 备份车道独立进程在跑，容器内备份点可列出且校验通过（冒烟 ⑨ 已经页面做过一次立即备份）
+        run: |
+          docker compose ps main-backup-worker --format '{{.State}}' | grep -q running
+          docker compose exec -T main-backup-worker equip-inspection main backup list | tee backup-list.txt
+          grep -q "成功" backup-list.txt
+          docker compose exec -T main-backup-worker sh -c 'equip-inspection main backup verify "$(equip-inspection main backup list | head -1 | cut -f1)" --full'
+      - name: 失败时输出各服务日志
+        if: failure()
+        run: docker compose logs --no-color
+      - name: 收尾
+        if: always()
+        run: docker compose down -v
+
+  python-reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Python 参照实现：单元与流程测试
+        run: python -m unittest discover -s tests -t . -v
+      - name: Python 参照实现：本地进程方式端到端冒烟（与 Rust 版冒烟核心断言对照）
+        run: python scripts/smoke_e2e.py --local

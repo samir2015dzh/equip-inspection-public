@@ -1,0 +1,11 @@
+{# 系统内通知（推送渠道未定前只做系统内，业务规格 待明确第 2 项）：标红、补充上报、作废令牌拦截等。
+   设备部门与管理员看全部；事业部设备员看本事业部。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>通知</h2>
+<table><tr><th>时间</th><th>种类</th><th>设备</th><th>内容</th><th>处理</th></tr>
+{% for n in rows %}<tr><td>{{ n.created_at|t }}</td><td>{{ n.kind }}</td><td>{% if n.device_id %}<a href="/devices/{{ n.device_id }}">{{ n.code }}</a> {{ n.device_name }}{% endif %}</td>
+<td><b>{{ n.title }}</b><br>{{ n.body }}</td>
+<td>{% if n.handled_at %}<span class="muted">{{ n.handled_by }} {{ n.handled_at|t }} {{ n.handle_note }}</span>{% elif can.handle_notifications %}<form method="post" action="/notifications/{{ n.id }}/handle">
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="note" placeholder="说明" size="10"> <button class="secondary">已处理</button></form>{% else %}<span class="red">未处理</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">没有通知。</td></tr>{% endfor %}</table></div>
+{% endblock %}

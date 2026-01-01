@@ -1,0 +1,26 @@
+{# 身份映射（工单 #3）：Authelia 用户名 → 角色/事业部。认证归 Authelia（密码、锁定、会话过期都在那边），这里只管授权。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>身份映射（统一认证用户 → 本系统角色/事业部）</h3>
+<p class="muted">用户在 Authelia 登录后，本系统按下表决定其角色和能看的事业部；<b>不在表里或已停用的用户只能看到「无权限」页</b>。
+事业部设备员可以兼管多个事业部。密码、登录失败锁定、会话过期由 Authelia 管理，不在这里设置。</p>
+<table><tr><th>Authelia 用户名</th><th>显示名</th><th>角色</th><th>事业部</th><th>状态</th><th>备注</th><th>最近修改</th><th></th></tr>
+{% for m in mappings %}<tr><td>{{ m.username }}</td><td>{{ m.display_name or '' }}</td><td>{{ m.role }}</td>
+<td>{{ m.divisions|join('、') if m.divisions else '全部' }}</td><td>{% if m.active %}<span class="green">启用</span>{% else %}<span class="red">停用</span>{% endif %}</td>
+<td>{{ m.note or '' }}</td><td class="muted">{{ m.updated_by or '' }} {{ (m.updated_at or '')[:16]|replace('T',' ') }}</td>
+<td><a href="{{ url_for('admin.identities', edit=m.username) }}">修改</a></td></tr>
+{% else %}<tr><td colspan="8" class="muted">还没有映射</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h3>{% if editing %}修改 {{ editing.username }}{% else %}新增映射{% endif %}</h3>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p>Authelia 用户名 <input name="username" required value="{{ editing.username if editing else '' }}" {% if editing %}readonly{% endif %}>
+显示名 <input name="display_name" value="{{ editing.display_name if editing else '' }}"></p>
+<p>角色 <select name="role">{% for r in roles %}<option {% if editing and editing.role == r %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+<span class="muted">管理员（信息技术部维护）：模板、二维码、设备名单、身份映射；设备部门：全部事业部、统计导出；事业部设备员：所选事业部。</span></p>
+<p>事业部（只对事业部设备员生效，可多选）：
+{% for d in known_divisions %}<label style="margin-right:10px"><input type="checkbox" name="divisions" value="{{ d }}" {% if editing and d in editing.divisions %}checked{% endif %}>{{ d }}</label>{% endfor %}
+<br>名单里还没有的事业部：<input name="extra_divisions" size="30" placeholder="多个用逗号分隔"></p>
+<p>状态 <label><input type="radio" name="active" value="1" {% if not editing or editing.active %}checked{% endif %}>启用</label>
+<label><input type="radio" name="active" value="0" {% if editing and not editing.active %}checked{% endif %}>停用</label>
+备注 <input name="note" size="30" value="{{ editing.note if editing else '' }}"></p>
+<p><button>保存</button>{% if editing %} <a href="{{ url_for('admin.identities') }}">取消</a>{% endif %}</p></form>
+<p class="muted">每次保存都会记入操作留痕（改前 → 改后）。</p></div>{% endblock %}

@@ -1,0 +1,8 @@
+{# 本机当前状态（工单 #8 第 1 条白名单③④⑤，数据来自主系统配置包）：设备状态、未关闭异常项与持续时长、
+   最近班次主系统收到的情况。填表页、补充上报页与本机记录页共用。
+   工单 #12：未关闭异常在填表页的对应点检项上另有醒目高亮与改回正常的二次确认（fill.html），这里是全设备汇总；
+   免检状态（闲置/封存/停运）扫码时先进 device_fallback.html，能走到这里的只有「临时试车点检」与本机记录页。 #}
+{% if state.status %}<div class="warn">本设备当前为「{{ state.status }}」状态（{% if state.status_since %}自 {{ state.status_since }} 起{% endif %}{% if state.status_until %}，至 {{ state.status_until }}{% else %}，长期，改回在用才恢复点检{% endif %}），期间免检。</div>{% endif %}
+{% if state.open_items %}<div class="error"><b>⚠ 未关闭的异常项</b>（主系统记录，接班请留意）：
+{% for e in state.open_items %}<br>「{{ e.item_name }}」：{{ e.opened_at.strftime('%m-%d %H:%M') }} 起，已持续 <b>{{ e.duration_text }}</b>{% endfor %}</div>{% endif %}
+{% if state.recent_shifts %}<p class="muted">{% for r in state.recent_shifts %}{{ r.label }}：{{ r.received_text }}{% if r.hint %}（{{ r.hint }}）{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}<br>（以主系统最近一次下发为准，刚提交的要等摆渡送达后才显示）</p>{% endif %}

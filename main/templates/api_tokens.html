@@ -1,0 +1,47 @@
+{# 对外只读 API 令牌（工单 #5）：签发（绑事业部范围 + 接口集 + 有效期）、一键吊销、最近调用审计。接口说明见仓库 docs/api.md。 #}
+{% extends "base.html" %}{% block body %}
+{% if new_token %}<div class="card" style="border:2px solid #2e7d32">
+<h3>新令牌 #{{ new_token[0] }}（只显示这一次）</h3>
+<p><code id="new-token" style="font-size:16px;background:#eef3f8;padding:4px 8px;user-select:all">{{ new_token[1] }}</code></p>
+<p class="muted">请现在复制交给对接方。系统里只存它的摘要，离开本页后谁都查不到明文；丢了只能吊销后重新签发。
+对方调用时在请求头写 <code>Authorization: Bearer &lt;令牌&gt;</code>。</p></div>{% endif %}
+
+<div class="card"><h3>对外只读 API 令牌</h3>
+<p class="muted">供以后信息技术部或其他系统按接口取日报/周报/月报、明细与通知（只读，接口清单见仓库 <code>docs/api.md</code>）。
+每个令牌限定事业部范围与接口集，到期自动失效；吊销立即生效。API 默认不给照片，只有勾了「照片链接」的令牌才在明细里附
+{{ photo_link_seconds }} 秒内有效的压缩副本链接，任何情况下都不给原图。</p>
+<table><tr><th>#</th><th>用途</th><th>识别片段</th><th>事业部范围</th><th>接口集</th><th>签发</th><th>有效期至</th><th>状态</th><th></th></tr>
+{% for t in tokens %}<tr><td>{{ t.row.id }}</td><td>{{ t.row.name }}</td><td><code>{{ t.row.token_hint }}…</code></td>
+<td>{{ '全厂' if t.divisions is none else t.divisions|join('、') }}</td>
+<td>{% for key in t.endpoint_sets %}<span class="tag">{{ key }}</span> {% endfor %}</td>
+<td class="muted">{{ t.row.created_by }} {{ t.row.created_at[:16]|replace('T',' ') }}</td>
+<td>{{ t.row.expires_at[:16]|replace('T',' ') }}</td>
+<td>{% if t.status == '有效' %}<span class="green">有效</span>{% else %}<span class="red">{{ t.status }}</span>
+{% if t.row.revoked_at %}<br><span class="muted">{{ t.row.revoked_by }} {{ t.row.revoked_at[:16]|replace('T',' ') }}：{{ t.row.revoke_reason }}</span>{% endif %}{% endif %}</td>
+<td>{% if not t.row.revoked_at %}<form method="post" action="{{ url_for('admin.api_token_revoke', token_id=t.row.id) }}" onsubmit="return confirm('确认吊销令牌 #{{ t.row.id }}？吊销后对方立即无法调用。')">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="reason" placeholder="吊销原因（选填）" size="12"> <button class="secondary">吊销</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="9" class="muted">还没有签发过令牌</td></tr>{% endfor %}</table>
+{% if tokens %}<form method="post" action="{{ url_for('admin.api_token_revoke_all') }}" style="margin-top:10px" onsubmit="return confirm('确认吊销全部有效令牌？所有对接系统会立即无法调用。')">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input name="reason" placeholder="原因，如：怀疑令牌泄露" size="24">
+<button style="background:#c62828">全部吊销（应急）</button></form>{% endif %}</div>
+
+<div class="card"><h3>签发新令牌</h3>
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p>用途 <input name="name" required size="36" maxlength="{{ name_max }}" placeholder="对接哪个系统，如：信息技术部报表平台"></p>
+<p>事业部范围（至少选一项）：
+{% for d in known_divisions %}<label style="margin-right:10px"><input type="checkbox" name="divisions" value="{{ d }}">{{ d }}</label>{% endfor %}
+<br><label><input type="checkbox" name="whole_factory" value="1"> <b>全厂</b>（全部事业部，含今后新增的；只给确需全厂数据的系统）</label></p>
+<p>接口集（至少选一项）：<br>
+{% for key, text in endpoint_sets.items() %}<label style="display:block"><input type="checkbox" name="endpoint_sets" value="{{ key }}" {% if key != photo_set %}checked{% endif %}> <code>{{ key }}</code> {{ text }}</label>{% endfor %}</p>
+<p>有效期 <input name="valid_days" type="number" min="1" max="{{ max_days }}" value="{{ default_days }}" style="width:80px"> 天
+<span class="muted">（最长 {{ max_days }} 天，到期需重新签发）</span></p>
+<p><button>签发</button></p></form></div>
+
+<div class="card"><h3>最近 {{ log_rows }} 次 API 调用（审计）</h3>
+<p class="muted">每次调用都记：哪个令牌、何时、哪个接口与参数、结果。被拒的（没带令牌、令牌失效、越权、限流）也记。时间为 UTC。</p>
+<table><tr><th>时间（UTC）</th><th>令牌</th><th>来源地址</th><th>接口</th><th>参数</th><th>结果</th><th>条数</th><th>耗时</th></tr>
+{% for c in calls %}<tr><td class="muted">{{ c.ts[:19]|replace('T',' ') }}</td><td>{% if c.token_id %}#{{ c.token_id }} {{ c.token_name }}{% else %}<span class="red">（无/无效）</span>{% endif %}</td>
+<td>{{ c.remote_addr or '' }}</td><td>{{ c.method }} {{ c.path }}</td><td class="muted">{{ c.query }}</td>
+<td>{% if c.status < 300 %}<span class="green">{{ c.status }}</span>{% else %}<span class="red">{{ c.status }}</span> {{ c.note or '' }}{% endif %}</td>
+<td>{{ c.result_count if c.result_count is not none else '' }}</td><td class="muted">{{ c.duration_ms }} ms</td></tr>
+{% else %}<tr><td colspan="8" class="muted">还没有调用</td></tr>{% endfor %}</table></div>{% endblock %}

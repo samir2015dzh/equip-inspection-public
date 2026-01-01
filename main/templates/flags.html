@@ -1,0 +1,43 @@
+{# 标红待复核（需求§2）。工单 #11 第 3 条：按高/中/低危分档展示；低/中危事业部设备员复核即闭环、设备部门可抽查；
+   高危须设备部门终核（设备员只能初核写意见）；同一原因的可勾选后写一句结论批量复核。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h3>标红待复核清单（事后校验，提交时不拦截）</h3>
+<p><a href="{{ url_for('review.flags', show='pending') }}">{% if show == 'pending' %}<b>待我复核</b>{% else %}待我复核{% endif %}</a>
+{% if can('spot_check_flags') %}｜<a href="{{ url_for('review.flags', show='spot') }}">{% if show == 'spot' %}<b>抽查事业部已闭环的低/中危</b>{% else %}抽查事业部已闭环的低/中危{% endif %}</a>{% endif %}
+｜<a href="{{ url_for('review.flags', show='all') }}">{% if show == 'all' %}<b>全部（含已闭环）</b>{% else %}全部（含已闭环）{% endif %}</a></p>
+<p>{% for risk, n in counts.items() %}<span class="tag {{ 'red' if risk == 'high' else ('orange' if risk == 'medium' else '') }}">{{ risk_names[risk] }} {{ n }} 条</span> {% endfor %}</p>
+<p class="muted">分级：<b>高危</b>＝铭牌照文件哈希与历史照片完全一致、铭牌编号读出别的设备（错拍他机）、异常改回正常——事业部设备员只能初核写意见，须设备部门终核才闭环；
+<b>中危</b>（感知哈希相似、拍摄时间异常、照片缺失/格式待核、迟交/提前护栏外等）与<b>低危</b>（铭牌编号读不清）——事业部设备员复核即闭环，设备部门可抽查。
+同一原因的可勾选后写一句结论批量复核（不同原因不能混批，每批最多 {{ batch_max }} 条）。</p></div>
+
+{% for group in groups %}<div class="card"><h4><span class="tag {{ 'red' if group.risk == 'high' else ('orange' if group.risk == 'medium' else '') }}">{{ risk_names[group.risk] }}</span> {{ group.kind }}（{{ group.rows|length }} 条）</h4>
+{% set form_id = 'batch-' ~ loop.index %}
+{% if show == 'pending' and can('review_flags') and group.rows|length > 1 %}<form id="{{ form_id }}" method="post" action="{{ url_for('review.flag_batch_review') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="back" value="{{ request.full_path }}">同原因批量{% if group.risk == 'high' and is_staff %}初核{% else %}复核{% endif %}（勾选的 {{ group.kind }}）：
+<input name="note" required size="36" placeholder="一句结论，如：现场核实为同一批新贴标签，非造假"> <button class="secondary">批量{% if group.risk == 'high' and is_staff %}初核{% else %}复核{% endif %}勾选项</button></form>{% endif %}
+<table><tr>{% if show == 'pending' and group.rows|length > 1 %}<th>选</th>{% endif %}<th>标红时间</th><th>设备</th><th>事业部</th><th>详情</th><th>复核</th><th>争议保留</th></tr>
+{% for f in group.rows %}<tr>{% if show == 'pending' and group.rows|length > 1 %}<td><input type="checkbox" name="flag_ids" value="{{ f.id }}" form="{{ form_id }}" checked></td>{% endif %}
+<td>{{ f.created_at[:16]|replace('T',' ') }}</td><td>{{ f.code }} {{ f.name }}</td><td>{{ f.division }}</td>
+<td>{{ f.detail }}{% if f.submission_id %} <a href="{{ url_for('review.submission_detail', submission_id=f.submission_id) }}">看记录与照片</a>{% endif %}</td>
+<td>{% if f.staff_reviewed_at %}<span class="orange">事业部初核</span>：{{ f.staff_review_note }}<br><span class="muted">{{ f.staff_reviewer }} {{ f.staff_reviewed_at[:16]|replace('T',' ') }}</span><br>{% endif %}
+{% if f.reviewed_at %}<span class="green">{{ stage_text(f) }}</span>：{{ f.review_note }}<br><span class="muted">{{ f.reviewer }} {{ f.reviewed_at[:16]|replace('T',' ') }}</span>
+{% if f.spot_checked_at %}<br><span class="muted">抽查：{{ f.spot_checker }} {{ f.spot_checked_at[:16]|replace('T',' ') }}：{{ f.spot_check_note }}</span>{% endif %}
+{% if show == 'spot' and can('spot_check_flags') %}<form method="post" action="{{ url_for('review.flag_spot_check', flag_id=f.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="back" value="{{ request.full_path }}"><input name="note" required size="14" placeholder="抽查意见">
+<button name="decision" value="ok" class="secondary">认可</button> <button name="decision" value="reopen" class="secondary">退回重核</button></form>{% endif %}
+{% elif can('review_flags') %}<form method="post" action="{{ url_for('review.flag_review_one', flag_id=f.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="back" value="{{ request.full_path }}"><input name="note" required placeholder="复核结论（一句话）">
+<button>{% if group.risk == 'high' and is_staff %}初核（待部门终核）{% elif group.risk == 'high' %}终核闭环{% else %}标已复核{% endif %}</button></form>
+{% else %}{{ stage_text(f) }}{% endif %}
+{% if history.get(f.id) %}<details><summary class="muted">复核过程 {{ history[f.id]|length }} 次</summary>{% for h in history[f.id] %}<div class="muted">{{ h.created_at[:16]|replace('T',' ') }} {{ h.actor }}（{{ h.stage }}{% if h.batch_size > 1 %}，批量 {{ h.batch_size }} 条{% endif %}）：{{ h.note }}</div>{% endfor %}</details>{% endif %}</td>
+<td>{% if f.dispute_hold %}<span class="tag orange">争议保留</span> {{ f.dispute_note or '' }}{% endif %}
+{% if can('review_flags') %}<form method="post" action="{{ url_for('review.flag_dispute', flag_id=f.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="back" value="{{ request.full_path }}">{% if f.dispute_hold %}<input type="hidden" name="hold" value="0"><button class="secondary">解除</button>
+{% else %}<input type="hidden" name="hold" value="1"><input name="note" placeholder="原因" size="10"> <button class="secondary">标争议保留</button>{% endif %}</form>{% endif %}</td></tr>{% endfor %}</table></div>
+{% else %}<div class="card"><p class="green">{% if show == 'spot' %}没有待抽查的已闭环标红{% else %}没有待复核的标红{% endif %}</p></div>{% endfor %}
+
+{% if awaiting_final %}<div class="card"><h4>已初核、待设备部门终核的高危标红（{{ awaiting_final|length }} 条）</h4>
+<table><tr><th>标红时间</th><th>设备</th><th>原因</th><th>详情</th><th>我方初核意见</th></tr>
+{% for f in awaiting_final %}<tr><td>{{ f.created_at[:16]|replace('T',' ') }}</td><td>{{ f.code }} {{ f.name }}</td><td class="red">{{ f.kind }}</td><td>{{ f.detail }}</td>
+<td>{{ f.staff_review_note }}<br><span class="muted">{{ f.staff_reviewer }} {{ f.staff_reviewed_at[:16]|replace('T',' ') }}</span></td></tr>{% endfor %}</table></div>{% endif %}
+<p class="muted">待复核或争议保留的记录，其铭牌/故障照片原图到期也不清理；复核闭环或解除争议保留满 30 天后再按期清理。</p>{% endblock %}

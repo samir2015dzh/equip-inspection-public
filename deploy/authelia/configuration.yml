@@ -1,0 +1,72 @@
+# Authelia 配置（工单 #3）：只保护主系统管理端，采集端不经过 Authelia（操作者扫码即填，不建账号）。
+# 版本：authelia/authelia:4.39.28。官方文档：https://www.authelia.com/configuration/prologue/introduction/
+#
+# 演示域名一律用保留的 example.com 下的占位名（Authelia 要求 cookie 域名含点、不能是 localhost、门户必须 https）：
+#   管理端入口  https://admin.equip-demo.example.com:8443/
+#   认证门户    https://auth.equip-demo.example.com:8443/
+# 本机演示要在 hosts 里把这两个名字指向运行 compose 的机器（见 README「管理端登录（Authelia）」）。
+#
+# 三个密钥不写在本文件里，由 docker-compose.yml 用环境变量给出（演示值）：
+#   AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET、AUTHELIA_SESSION_SECRET、AUTHELIA_STORAGE_ENCRYPTION_KEY
+# 正式部署请改用对应的 *_FILE 变量指向密钥文件（官方推荐），并换掉全部演示值。
+
+server:
+  address: 'tcp://:9091/'
+
+log:
+  level: 'info'
+
+# 认证后端：原型用文件型用户库（演示用户见 users_database.yml）。
+# 正式部署对接厂内 LDAP/AD 时，删掉 file 段、改用 ldap 段（本工单不接 LDAP，只留说明），例如：
+#   authentication_backend:
+#     ldap:
+#       implementation: 'activedirectory'          # 或 custom / openldap 等
+#       address: 'ldaps://<厂内域控地址>:636'
+#       base_dn: 'DC=<厂内域>,DC=<后缀>'
+#       user: 'CN=<只读服务账号>,OU=<…>,DC=<…>'
+#       # 服务账号口令用环境变量 AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE 指向密钥文件
+#   详见 https://www.authelia.com/configuration/first-factor/ldap/
+# 切换后主系统无需改代码：主系统只认网关传来的用户名，按「身份映射」授权；把映射里的用户名改成域账号名即可。
+authentication_backend:
+  password_reset:
+    disable: true            # 原型不开自助改密（没有邮件通道）；改密由管理员改用户库
+  file:
+    path: '/config/users_database.yml'
+    watch: false
+
+# 访问控制：只有管理端域名需要登录（单因素：用户名 + 口令），其余一律拒绝。
+# 采集端不在这里——它根本不经过网关和 Authelia。
+access_control:
+  default_policy: 'deny'
+  rules:
+    - domain: 'admin.equip-demo.example.com'
+      policy: 'one_factor'
+
+# 会话：浏览器闲置 30 分钟或登录满 8 小时即需重新登录（一个班次的长度），不提供「记住我」。
+# 这些时长可按需调整，也可用环境变量覆盖，如 AUTHELIA_SESSION_INACTIVITY=15m。
+session:
+  inactivity: '30m'
+  expiration: '8h'
+  remember_me: -1
+  cookies:
+    - domain: 'equip-demo.example.com'
+      authelia_url: 'https://auth.equip-demo.example.com:8443'
+      default_redirection_url: 'https://admin.equip-demo.example.com:8443/'
+
+# 登录失败限速/锁定：同一用户 10 分钟内连续输错 5 次，锁定 15 分钟。
+# 可调，也可用环境变量覆盖，如 AUTHELIA_REGULATION_MAX_RETRIES=3。
+regulation:
+  modes:
+    - 'user'
+  max_retries: 5
+  find_time: '10m'
+  ban_time: '15m'
+
+storage:
+  local:
+    path: '/var/lib/authelia/db.sqlite3'
+
+# 原型没有邮件通道：通知写文件（官方说明仅供测试）。正式部署按厂内条件配 SMTP。
+notifier:
+  filesystem:
+    filename: '/var/lib/authelia/notification.txt'

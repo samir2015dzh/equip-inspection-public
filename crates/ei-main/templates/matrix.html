@@ -1,0 +1,15 @@
+{# 点检月矩阵（业务规格 第 1、10 条）：行 = 点检项，列 = 点检月内每天，每天按早/中/晚三子列（原型口径，待真实模板定版，#10）。
+   点检月 = 上月 21 日至本月 20 日。被修改过的格子带 * 标记，点开看该班记录与修改历史；那一班生效的模板版本里没有的项灰底「无」。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>点检月矩阵</h2>
+<form method="get" action="/matrix">设备 <select name="device_id">{% for d in devices %}<option value="{{ d.id }}"{% if d.id == device_id %} selected{% endif %}>{{ d.code }} {{ d.name }}</option>{% endfor %}</select>
+点检月（截止月）<input name="month" value="{{ month }}" size="8" placeholder="YYYY-MM"> <button class="secondary">查看</button>
+<span class="muted">{{ month_label }}</span></form>
+{% if matrix %}<p><b>{{ matrix.device.code }} {{ matrix.device.name }}</b>　点检月 {{ matrix.month_label }}　被修改过的班次 {{ matrix.modified_shift_count }} 个
+　<a href="/matrix.xlsx?device_id={{ matrix.device.id }}&month={{ matrix.month_file_label }}">导出 Excel</a></p>
+{% if matrix.versions_note %}<p class="muted">{{ matrix.versions_note }}</p>{% endif %}
+<div style="overflow-x:auto"><table style="width:auto;font-size:12px"><tr><th rowspan="2">点检项</th>{% for label in matrix.day_labels %}<th colspan="3" style="text-align:center">{{ label }}</th>{% endfor %}</tr>
+<tr>{% for label in matrix.day_labels %}{% for name in shift_names %}<th style="font-weight:normal">{{ name[:1] }}</th>{% endfor %}{% endfor %}</tr>
+{% for row in matrix.rows %}<tr><td style="white-space:nowrap">{{ row.item_name }}</td>{% for day in row.days %}{% for c in day %}<td{% if c.style %} class="cell-{{ c.style }}"{% endif %} style="text-align:center"{% if c.title %} title="{{ c.title }}"{% endif %}>{% if c.submission_id %}<a href="/records/{{ c.submission_id }}">{{ c.text }}</a>{% else %}{{ c.text }}{% endif %}</td>{% endfor %}{% endfor %}</tr>{% endfor %}</table></div>
+<p class="muted">{{ legend }}</p>{% else %}<p class="muted">请选择设备。</p>{% endif %}</div>
+{% endblock %}

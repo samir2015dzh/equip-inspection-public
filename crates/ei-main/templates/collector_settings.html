@@ -1,0 +1,46 @@
+{# 采集端设置（工单 #21 收官补遗批）：故障快捷标签由事业部设备员在这里维护、「异常补充上报」模块开关。
+   两项都随配置包下发采集端（配置白名单⑥ fault_tags、⑦ abnormal_report_enabled），下一次摆渡送到后生效。
+   事业部设备员只看到、只能改本事业部的标签；模块开关只有设备部门与管理员能改，每次改动记操作留痕。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>采集端设置</h2>
+<p class="muted">这里的设置随配置包下发采集端：保存后系统自动安排重发配置包，下一次摆渡把包送到采集端后生效。
+最近一次配置包发出：{% if last_published %}<b>{{ last_published }}</b>{% else %}还没有发出过{% endif %}{% if publish_pending %}；<b>有一次重发正在排队</b>，排完后随下一次摆渡送达{% endif %}。</p>
+</div>
+
+<div class="card"><h3>「异常补充上报」模块</h3>
+<p>当前：{% if abnormal_report.enabled %}<b>开</b>（采集端在本班已提交后显示补充上报入口）{% else %}<b>关</b>（采集端不显示补充上报入口，直接访问也会被拦下并提示联系设备员）{% endif %}
+{% if abnormal_report.updated_by %}　<span class="muted">最后由 {{ abnormal_report.updated_by }} 于 {{ abnormal_report.updated_at }} 改动</span>{% else %}　<span class="muted">一直是默认的关</span>{% endif %}</p>
+<p class="muted">只管独立的「异常补充上报」（不凭编辑凭证、另一部手机也能报）；点检表里逐项选「异常」不受这个开关影响。关掉后已上报的异常照常查看、处理；
+关掉之前采集端已经收下、还没摆渡过来的补充上报照常导入。</p>
+{% if can.switch_collector_modules %}
+<form method="post" action="/collector-settings/abnormal-report"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="enabled" value="{% if abnormal_report.enabled %}0{% else %}1{% endif %}">
+原因（必填）：<input name="reason" size="30" placeholder="例如：试点车间开始用补充上报">
+<button>{% if abnormal_report.enabled %}关闭补充上报{% else %}打开补充上报{% endif %}</button></form>
+{% else %}<p class="muted">开关由设备部门或管理员改动。</p>{% endif %}
+</div>
+
+{% if can.maintain_fault_tags %}
+<div class="card"><h3>故障快捷标签</h3>
+<p class="muted">采集端填点检表和补充上报时，故障说明旁边的一排快捷按钮。按事业部各维护一份；多个标签用逗号、顿号或空格隔开，
+最多 {{ max_tags }} 个，每个不超过 {{ max_tag_chars }} 个字。清空后保存表示这个事业部不用快捷标签；
+「恢复默认」表示不在这里维护，采集端沿用部署时的初始默认标签。</p>
+<table style="width:auto"><tr><th>事业部</th><th>当前标签</th><th>修改</th></tr>
+{% for r in tag_rows %}<tr><td>{{ r.division }}</td>
+<td>{% if r.maintained %}{% if r.tags %}{{ r.tags_text }}{% else %}<span class="muted">（不用快捷标签）</span>{% endif %}<br><span class="muted">{{ r.updated_by }} 于 {{ r.updated_at }}</span>{% else %}<span class="muted">未维护：采集端沿用初始默认</span>{% endif %}</td>
+<td><form method="post" action="/collector-settings/fault-tags"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="division" value="{{ r.division }}">
+<input name="tags" size="36" value="{{ r.tags_text }}" placeholder="漏油、异响、松动">
+<button name="action" value="save">保存</button>
+{% if r.maintained %} <button name="action" value="reset">恢复默认</button>{% endif %}</form></td></tr>
+{% else %}<tr><td colspan="3" class="muted">没有可维护的事业部（还没有在用设备）。</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+
+<div class="card"><h3>改动留痕</h3>
+<table style="width:auto"><tr><th>时间</th><th>操作人</th><th>操作</th><th>内容</th></tr>
+{% for h in history %}<tr><td>{{ h.ts }}</td><td>{{ h.actor }}</td><td>{{ h.action }}</td><td>{{ h.detail }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">还没有改动。</td></tr>{% endfor %}
+</table>
+<p class="muted">完整留痕见「操作留痕」页。</p></div>
+{% endblock %}

@@ -1,0 +1,12 @@
+{# 本班免检申报（业务规格 第 8 条②）：本班未开机、停机维修、请假无人替等，按「设备 × 班次」申报；
+   采集端只能申报当班（事后补报只在内网后台，#4 第 3 条④）。顶部吸顶设备核对条（#12 第 4 条）。 #}
+{% extends "base.html" %}{% block body %}{% include "device_bar.html" %}
+<form method="post"><div class="card"><h2>本班免检申报</h2><p class="belong">{{ belong_label }}</p>
+{% if problem %}<div class="error">{{ problem }}</div>{% endif %}
+<label class="title">免检原因</label><select name="reason">{% for r in reasons %}<option {% if reason == r %}selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+<input type="text" name="detail" placeholder="补充说明（选「其他」时必填）" value="{{ detail }}">
+<label class="title">申报人</label><input type="text" id="signer" name="declarer" required value="{{ declarer }}" autocomplete="off">
+<div class="warn" id="signer-hint" hidden></div>
+<div class="chips" id="signer-chips" hidden><span class="muted" style="align-self:center">最近用过：</span></div>
+<p class="muted">有例外申报的班次不算漏检；设备员会事后抽查。</p>
+<button type="submit">提交申报</button><p><a href="/f/{{ token }}">返回点检表</a></p></div></form>{% endblock %}
