@@ -1,0 +1,29 @@
+# 采集端网页（外网，操作者扫码填表；前面放 HTTPS 反向代理）。
+# 由 deploy/app/equip-deploy setup 装到 /etc/systemd/system；本机要改的写 systemctl edit equip-collector-web，不改这个文件（重跑 setup 会覆盖）。
+[Unit]
+Description=设备点检：采集端网页
+Wants=network-online.target
+After=network-online.target postgresql.service
+# 一直拉，不设「连着崩几次就放弃」：库晚起几分钟、盘晚挂上都等得到
+StartLimitIntervalSec=0
+
+[Service]
+User=equip
+Group=equip
+WorkingDirectory=/var/lib/equip-inspection
+EnvironmentFile=/etc/equip-inspection/collector.env
+ExecStart=/opt/equip-inspection/collector/current/equip-inspection collector serve
+# 崩了、被杀了、自己退出（后台少一条线程就整个退出，#64）都在 5 秒后拉起来
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+# 日志单独一份，总量封顶（见 deploy/app/journald-equip.conf）；看日志：journalctl --namespace=equip -u equip-collector-web
+LogNamespace=equip
+# 收紧权限：拿不到新权限，系统目录只读，看不到各人家目录，临时目录自用
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+{# 班组（业务规格 第 9 条）：设备员可建班组（名称、事业部、班组长选填）；班组只是分组管理与统计维度，
+   不维护成员名单、不限制填写权限。按班组整批改应检班次是批量设置的主维度。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>班组</h2>
+<table><tr><th>事业部</th><th>班组</th><th>班组长</th><th>设备数</th><th>按班组整批改应检班次</th></tr>
+{% for t in teams %}<tr><td>{{ t.division }}</td><td>{{ t.name }}</td><td>{{ t.leader }}</td><td>{{ t.device_count }} 台</td>
+<td>{% if can.set_shift_plan %}<form method="post" action="/teams/{{ t.id }}/shift_plan"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+{% for s in shift_options %}<label><input type="checkbox" name="shift_plan" value="{{ s.key }}" checked> {{ s.name }}</label> {% endfor %}
+生效 <input type="date" name="effective_date" value="{{ today }}"> <button>整批套用</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">还没有班组。</td></tr>{% endfor %}</table>
+<p class="muted">设备归属班组在设备详情页设置；名单导入不更新班组（#11 裁定①：班组受保护）。</p></div>
+{% if can.manage_teams %}<div class="card"><h3>新建班组</h3>
+<form method="post" action="/teams/new"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+名称 <input name="name" required> 事业部 <input name="division" list="division-list" required><datalist id="division-list">{% for d in divisions %}<option value="{{ d }}">{% endfor %}</datalist>
+班组长（选填）<input name="leader"> <button>新建</button></form></div>{% endif %}
+{% endblock %}

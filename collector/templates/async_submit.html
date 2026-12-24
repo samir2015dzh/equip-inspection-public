@@ -1,0 +1,71 @@
+{# 带进度条的提交（工单 #2 范围 2，填表页与补充上报页共用）：页面里放一个带 data-async-submit 的表单，
+   表单里 include upload_box.html（进度框），表单之后 include 本文件（脚本要在整个表单之后，才找得到提交按钮）。
+    - 只有服务器回「已收妥」（照片已落盘、记录已入库）才跳到收据页显示提交成功；同时清掉本机草稿（工单 #9 第 3 条）；
+    - 失败（网络断、超时、服务器忙）时照片和填写内容留在本页，点「重试提交」原样再发一次；
+      每个页面一个提交编号（草稿里也存着），重发时服务器能认出「已经收过」，不会生成重复版本；
+    - 服务器要求先过滑块（工单 #9 第 1 条）时弹出滑块，通过后自动重发这次提交；
+    - 上传中、上传失败未重发、选了照片还没提交时，关页/返回会弹出提醒。 #}
+<script>
+(function(){
+  var form=document.querySelector('form[data-async-submit]');
+  if(!form||!window.FormData||!window.XMLHttpRequest)return;   // 老浏览器：按普通表单提交
+  var box=document.getElementById('upload-box'),statusLine=document.getElementById('upload-status'),
+      bar=document.getElementById('upload-bar'),detail=document.getElementById('upload-detail'),
+      retryButton=document.getElementById('retry-button'),submitButton=form.querySelector('button[type=submit]');
+  // 提交编号：草稿恢复时已放回上次那个（上次其实已收妥的话，重发直接拿到收据），没有才新生成
+  if(!form.elements['submit_id'].value)
+    form.elements['submit_id'].value=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():
+      (Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));
+  var uploading=false,unsent=false;   // unsent：页面上有还没被服务器收妥的照片
+  form.addEventListener('change',function(e){if(e.target.type==='file'&&e.target.files.length)unsent=true;});
+  window.addEventListener('beforeunload',function(e){
+    if((uploading||unsent)&&!window.allowLeave){e.preventDefault();e.returnValue='照片还没有提交成功，离开会丢失本页内容';return e.returnValue;}});
+  function megabytes(n){return (n/1048576).toFixed(1)+' MB';}
+  function show(css,text){box.hidden=false;statusLine.className=css;statusLine.textContent=text;
+    box.scrollIntoView({block:'center'});}
+  function failed(text){submitButton.disabled=false;retryButton.hidden=false;
+    show('error',text+'照片和填写内容都还在本页，请点「重试提交」。');}
+  function received(url){
+    unsent=false;show('ok','已收妥，正在打开回执…');
+    // 服务器确认收妥才清草稿；清理要等浏览器存储写完（最多等 1 秒），再跳收据页
+    var gone=false;function go(){if(!gone){gone=true;location.href=url;}}
+    if(window.draftStore)draftStore.clear(go);setTimeout(go,window.draftStore?1000:0);
+  }
+  function send(){
+    if(uploading||!form.reportValidity())return;
+    uploading=true;unsent=true;submitButton.disabled=true;retryButton.hidden=true;bar.hidden=false;bar.value=0;
+    detail.textContent='';show('warn','正在上传，请不要关闭或离开本页…');
+    var request=new XMLHttpRequest();
+    request.open('POST',form.action);
+    request.setRequestHeader('X-Submit-Mode','async');
+    request.timeout=600000;   // 10 分钟：慢网络下传几张原图也够
+    request.upload.onprogress=function(e){if(!e.lengthComputable)return;
+      bar.value=Math.round(e.loaded*100/e.total);
+      detail.textContent='已上传 '+megabytes(e.loaded)+' / '+megabytes(e.total)+
+        (e.loaded>=e.total?'，等待服务器确认保存…':'');};
+    request.onload=function(){
+      uploading=false;submitButton.disabled=false;
+      var answer=null;try{answer=JSON.parse(request.responseText);}catch(ignored){}
+      if(request.status===200&&answer&&answer.ok){received(answer.receipt_url);return;}
+      if(answer&&answer.slider&&window.openSlider){
+        // 要先过滑块（工单 #9）：这次没有提交，内容都还在；通过后自动重发
+        bar.hidden=true;detail.textContent='';show('warn',answer.problem);
+        openSlider(send,function(){show('error','已取消验证，这次没有提交。照片和填写内容都还在本页，可以再点提交。');});
+        return;}
+      if(answer&&answer.final){unsent=false;bar.hidden=true;show('error',answer.problem);return;}
+      if(answer&&answer.problem&&!answer.retry&&request.status<500){
+        // 填写内容有问题、超出每小时上限等（服务器没收这次提交）：提示后原地改，照片不用重选
+        if(answer.biz_date){form.elements['biz_date'].value=answer.biz_date;form.elements['shift_key'].value=answer.shift_key;
+          form.elements['open_id'].value=answer.open_id;
+          document.getElementById('belong-label').textContent='正在填写：'+answer.shift_label;}
+        bar.hidden=true;detail.textContent='';show('error',answer.problem+'（照片和已填内容都还在，改好后再点提交）');return;}
+      if(answer&&answer.retry){submitButton.disabled=false;retryButton.hidden=false;show('error',answer.problem);return;}
+      failed('服务器出错（'+request.status+'），没有提交成功。');};
+    request.onerror=function(){uploading=false;failed('网络中断，没有提交成功。');};
+    request.ontimeout=function(){uploading=false;failed('上传超时，没有提交成功。');};
+    request.send(new FormData(form));
+  }
+  form.addEventListener('submit',function(e){e.preventDefault();send();});
+  retryButton.addEventListener('click',send);
+})();
+</script>

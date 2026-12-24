@@ -1,0 +1,39 @@
+{# 数值超限实时提示（工单 #10 第 5 条）：只提醒、不拦截。
+   - 输入时按正常范围（含开闭）实时判断：超限把输入框飘红，下方写明标准范围；
+   - 离开输入框（change）时若超限，弹确认框写明标准范围并提醒核对小数点：点「取消」回到输入框改，点「确定」保留原值；
+   - 不论选哪个，提交都照常进行，提交后系统自动判异常（以服务端按记录固化的模板版本判定为准）。
+   工单 #12：输入框外面包了一层「数值框 + 单位」，提示条按所在点检项（.item）找；判断函数挂到 window.outOfRange，
+   填表页据此在操作者还没选结论时自动选「正常/异常」。
+   判定口径与 common/item_rules.py 的 value_out_of_range 一致（主系统模板核对页的手机预览也用同一段逻辑），改口径须两处同步。 #}
+<style>input.out-of-range{border-color:#c62828;background:#fdecea}</style>
+<script>
+(function(){
+  function outOfRange(box){
+    var text=box.value.trim();if(text==='')return false;
+    var value=Number(text);if(isNaN(value))return false;
+    if(box.dataset.low!==undefined){var low=Number(box.dataset.low);var lowIn=box.dataset.lowInclusive!=='0';
+      if(value<low||(value===low&&!lowIn))return true;}
+    if(box.dataset.high!==undefined){var high=Number(box.dataset.high);var highIn=box.dataset.highInclusive!=='0';
+      if(value>high||(value===high&&!highIn))return true;}
+    return false;
+  }
+  function refresh(box){
+    var holder=box.closest?box.closest('.item'):null;var alert=(holder||box.parentNode).querySelector('.range-alert');var bad=outOfRange(box);
+    box.classList.toggle('out-of-range',bad);
+    if(alert){alert.hidden=!bad;alert.textContent=bad?('实测值 '+box.value.trim()+' 超出正常范围（'+box.dataset.rangeText+'），提交后将自动判为异常。请核对小数点是否填错。'):'';}
+    return bad;
+  }
+  window.outOfRange=outOfRange;
+  document.querySelectorAll('input[data-range-check]').forEach(function(box){
+    if(box.dataset.low===undefined&&box.dataset.high===undefined)return;
+    refresh(box);
+    box.addEventListener('input',function(){refresh(box)});
+    box.addEventListener('change',function(){
+      if(!refresh(box))return;
+      var keep=window.confirm('「'+box.dataset.itemName+'」实测值 '+box.value.trim()+' 超出正常范围\n标准：'+box.dataset.rangeText+
+        '\n\n请核对小数点是否填错。\n确定＝数值无误、保留（提交后自动判异常）\n取消＝回去修改');
+      if(!keep){box.focus();box.select();}
+    });
+  });
+})();
+</script>

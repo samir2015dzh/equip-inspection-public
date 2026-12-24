@@ -1,0 +1,3 @@
+{# 补填工时的提示与入口（工单 #68）：收据页、改单页、「本班已提交」页共用；hours 为空（模板没有这两项、入口没开）时什么都不出。 #}
+{% if hours %}<div class="{{ 'warn' if hours.missing else 'ok' }}" id="hours-hint">{% if hours.missing %}本班<b>还没填{{ hours.missing }}</b>。下班前扫同一个码补上就行，{{ hours.until }} 前都可以。
+{% else %}工时已填：{{ hours.filled }}。{{ hours.until }} 前还能改。{% endif %} <a href="{{ hours.url }}">{% if hours.missing %}现在就补{% else %}改工时{% endif %}</a></div>{% endif %}

@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block title %}登录{% endblock %}{% block body %}
+{# 内置账号登录页：工单 #3 起仅开发/应急口径，默认关闭（MAIN_EMERGENCY_LOGIN=1 才开放），每次登录成败都写留痕。 #}
+<div class="card" style="max-width:380px;margin:40px auto"><h3>设备点检主系统 应急登录</h3>
+<div class="flash warn">这是<b>仅供开发/应急</b>的内置账号登录，默认关闭；日常请经统一认证（Authelia）入口登录。每次使用都会记入操作留痕。</div>
+{% if error %}<p class="red">{{ error }}</p>{% endif %}
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<p>账号<br><input name="username" style="width:100%" autofocus></p>
+<p>密码<br><input name="password" type="password" style="width:100%"></p>
+<p><button>登录</button></p></form>
+<p class="muted">只有事业部设备员、设备部门、管理员需要账号；操作者扫码填表，无需登录。</p>
+{% if show_demo_hint %}<p class="muted">演示账号：admin/admin123（管理员）、dept/dept123（设备部门）、
+staff_jj/staff123（精密加工事业部设备员）、staff_zp/staff123（重型装配事业部设备员）。</p>{% endif %}
+</div>{% endblock %}

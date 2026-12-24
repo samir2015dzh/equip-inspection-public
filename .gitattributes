@@ -1,0 +1,4 @@
+# 统一以 LF 入库；shell 脚本在任何平台检出都保持 LF（CRLF 的 bash 脚本在 Linux/容器里跑不起来）
+* text=auto eol=lf
+*.sh text eol=lf
+*.xlsx binary

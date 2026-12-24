@@ -1,0 +1,104 @@
+{# 弱网草稿暂存（工单 #9 第 3 条，填表页与补充上报页共用；放在表单之后、async_submit.html 之前，
+   提示条由脚本挪到表单最上方）：
+   - 填写内容（含本页提交编号）存手机浏览器的 localStorage，照片原图存 IndexedDB（原样存原文件，拍摄时间等信息不丢）；
+   - 键 = 页面模式 + 设备令牌 + 班次（draft:<模式>:<令牌>:<日期.班次>），不同设备、不同班次互不串；
+   - 误关、刷新、被系统杀进程后重扫同一个码：刚打开的页面自动恢复，页面顶部提示恢复了什么，可一键清除；
+     同一台设备其他可选班次有没交的草稿，也提示一句、给个切换链接；
+   - 只有服务器确认收妥（收据回来）才清草稿；到本班迟交护栏结束（之后本班已不能再交）草稿自动作废。
+   浏览器不支持（隐私模式禁用存储、过老的浏览器）时不报错，只是不暂存，页面照常可交。
+   工单 #12 第 7 条：照片写进本机存储成功后在该上传项上发一个 draftsaved 事件，填表页据此提示「铭牌照已暂存本机」。 #}
+<div id="draft-notes"><div id="draft-banner" class="ok" hidden><span id="draft-text"></span> <a href="#" id="draft-clear">清除草稿</a></div>
+<div id="draft-warn" class="warn" hidden></div></div>
+<script type="application/json" id="draft-config">{{ draft|tojson }}</script>
+<script>
+window.draftStore=(function(){
+  var form=document.querySelector('form[data-async-submit]');
+  var noop={clear:function(done){if(done)done();}};
+  try{if(!form||!window.localStorage||!window.JSON)return noop;localStorage.getItem('x');}catch(ignored){return noop;}
+  var config=JSON.parse(document.getElementById('draft-config').textContent);
+  var key=config.key,banner=document.getElementById('draft-banner'),warn=document.getElementById('draft-warn');
+  form.insertBefore(document.getElementById('draft-notes'),form.firstChild);   // 提示放到页面最上面，一打开就看得到
+  var SKIP={biz_date:1,shift_key:1,open_id:1};   // 这几个由服务器按本次打开重新给，不从草稿恢复
+  // ---- 照片存 IndexedDB（单库单表，键「草稿键|字段名」）
+  var dbWaiters=[],db,dbState='opening';
+  (function(){try{var opening=indexedDB.open('inspection-drafts',1);
+      opening.onupgradeneeded=function(){opening.result.createObjectStore('photos');};
+      opening.onsuccess=function(){db=opening.result;dbState='ready';dbWaiters.forEach(function(f){f(db);});};
+      opening.onerror=function(){dbState='none';dbWaiters.forEach(function(f){f(null);});};}
+    catch(ignored){dbState='none';}})();
+  function withDb(f){if(dbState==='opening')dbWaiters.push(f);else f(dbState==='ready'?db:null);}
+  function photoStore(mode,f){withDb(function(d){if(!d)return f(null);
+    try{var tx=d.transaction('photos',mode);f(tx.objectStore('photos'),tx);}catch(ignored){f(null);}});}
+  function dropPhotos(draftKey,done){photoStore('readwrite',function(store,tx){
+    if(!store){if(done)done();return;}
+    store.delete(IDBKeyRange.bound(draftKey+'|',draftKey+'|￿'));
+    tx.oncomplete=tx.onerror=tx.onabort=function(){if(done)done();};});}
+  // ---- 过期草稿清理（本班迟交护栏已过，草稿已无用）
+  for(var i=localStorage.length-1;i>=0;i--){var k=localStorage.key(i);if(!k||k.indexOf('draft:')!==0)continue;
+    try{var old=JSON.parse(localStorage.getItem(k));if(old.expires<Date.now()){localStorage.removeItem(k);dropPhotos(k);}}
+    catch(ignored){localStorage.removeItem(k);}}
+  // ---- 保存
+  function collect(){var fields={};
+    Array.prototype.forEach.call(form.elements,function(el){
+      if(!el.name||el.type==='file'||SKIP[el.name])return;
+      if(el.type==='radio'){if(el.checked)fields[el.name]=el.value;}
+      else if(el.type==='checkbox')fields[el.name]=el.checked;
+      else fields[el.name]=el.value;});
+    return fields;}
+  var timer=null;
+  function save(){clearTimeout(timer);timer=setTimeout(function(){
+    try{var photos=Array.prototype.filter.call(form.querySelectorAll('input[type=file]'),
+          function(el){return el.files&&el.files.length;}).map(function(el){return el.name;});
+      localStorage.setItem(key,JSON.stringify({saved_at:Date.now(),expires:config.expires,fields:collect(),photos:photos}));}
+    catch(ignored){showWarn('手机浏览器存储空间不足，填写内容没能存进草稿；页面照常可以提交。');}},300);}
+  function savePhoto(el){var file=el.files&&el.files[0];
+    photoStore('readwrite',function(store,tx){if(!store)return;
+      if(file)store.put({blob:file,name:file.name,type:file.type,lastModified:file.lastModified},key+'|'+el.name);
+      else store.delete(key+'|'+el.name);
+      tx.onerror=function(){showWarn('手机浏览器存储空间不足，照片没能存进草稿；页面照常可以提交，误关页面后需重拍。');};
+      tx.oncomplete=function(){try{el.dispatchEvent(new CustomEvent('draftsaved',{bubbles:true}));}catch(ignored){}};});}
+  function showWarn(text){warn.hidden=false;warn.textContent=text;}
+  form.addEventListener('input',save);
+  form.addEventListener('change',function(e){save();if(e.target.type==='file')savePhoto(e.target);});
+  // ---- 恢复（只在刚扫码打开的页面上做；出错回填的页面内容就是刚交上来的，不覆盖）
+  var draft=null;try{draft=JSON.parse(localStorage.getItem(key)||'null');}catch(ignored){}
+  if(config.fresh&&draft&&draft.fields){
+    Array.prototype.forEach.call(form.elements,function(el){
+      if(!el.name||el.type==='file'||SKIP[el.name]||!(el.name in draft.fields))return;
+      var v=draft.fields[el.name];
+      if(el.type==='radio')el.checked=(el.value===v);else if(el.type==='checkbox')el.checked=!!v;else el.value=v;});
+    var when=new Date(draft.saved_at),hhmm=('0'+when.getHours()).slice(-2)+':'+('0'+when.getMinutes()).slice(-2);
+    var text='已恢复本机草稿（'+hhmm+' 保存）：上次没提交的填写内容已放回';
+    banner.hidden=false;document.getElementById('draft-text').textContent=text+'。';
+    if(draft.photos&&draft.photos.length){
+      document.getElementById('draft-text').textContent=text+'，正在放回照片…';
+      var restored=0,missing=0,pending=draft.photos.length;
+      var finish=function(){if(--pending>0)return;
+        document.getElementById('draft-text').textContent=text+(restored?'，'+restored+' 张照片也已放回':'')+
+          (missing?'；有 '+missing+' 张照片这个浏览器放不回去，请重新拍':'')+'。';};
+      draft.photos.forEach(function(name){
+        photoStore('readonly',function(store){
+          if(!store){missing++;finish();return;}
+          var getting=store.get(key+'|'+name);
+          getting.onsuccess=function(){var rec=getting.result,el=form.elements[name];
+            if(!rec||!el){missing++;finish();return;}
+            try{var box=new DataTransfer();
+              box.items.add(new File([rec.blob],rec.name,{type:rec.type,lastModified:rec.lastModified}));
+              el.files=box.files;el.dispatchEvent(new Event('change',{bubbles:true}));restored++;}
+            catch(ignored){missing++;}finish();};
+          getting.onerror=function(){missing++;finish();};});});
+    }
+  }
+  // ---- 其他可选班次的草稿提示
+  var others=config.others.filter(function(o){try{var d=JSON.parse(localStorage.getItem(o.key)||'null');
+    return d&&d.expires>=Date.now();}catch(ignored){return false;}});
+  if(others.length){warn.hidden=false;warn.innerHTML='';others.forEach(function(o){
+    var line=document.createElement('div');line.textContent='「'+o.label+'」还有一份没提交的草稿，';
+    var a=document.createElement('a');a.href=o.url;a.textContent='切过去继续';line.appendChild(a);warn.appendChild(line);});}
+  document.getElementById('draft-clear').addEventListener('click',function(e){e.preventDefault();
+    if(!confirm('清除本机草稿后，页面恢复成服务器上的内容，刚才没提交的填写和照片都会丢掉。确定清除？'))return;
+    clear(function(){window.allowLeave=true;location.reload();});});
+  function clear(done){clearTimeout(timer);try{localStorage.removeItem(key);}catch(ignored){}dropPhotos(key,done);}
+  return {clear:clear};
+})();
+</script>

@@ -1,0 +1,34 @@
+{# 标红待复核（业务规格 第 2 条；#11 第 3 条与裁定②；#20 三期·复核分级协同块，路由在 web/pages_review.rs）。
+   所有自动校验都是事后校验，提交时一律不拦；命中即标红，进设备部门（全部）与本事业部设备员的待复核清单。
+   按「风险 × 原因」分档：高危（精确哈希撞库、错拍他机、异常改回正常）事业部设备员只能初核、须设备部门终核才闭环；
+   中/低危事业部设备员复核即闭环，设备部门可抽查（退回即重新进待复核）。同原因可勾选批量复核（一次最多 batch_max 条，不同原因不许混批）。
+   复核结论结构化（确认造假 / 现场误报 快捷项 + 说明），每次复核动作留痕；标红可标「争议保留」，保留期间关联照片原图不参与到期轮换。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>标红待复核</h2>
+<p>分档：<span class="red">高危 {{ counts.high }} 条</span> · 中危 {{ counts.medium }} 条 · 低危 {{ counts.low }} 条
+{% if show != 'pending' %}<a href="/flags">只看待处理</a>　{% endif %}{% if can.spot_check_flags and show != 'spot' %}<a href="/flags?show=spot">抽查事业部已闭环（低/中危）</a>　{% endif %}{% if show != 'all' %}<a href="/flags?show=all">全部（含已闭环）</a>{% endif %}</p>
+<p class="muted">高危须设备部门终核才闭环（事业部设备员先初核）；中/低危事业部设备员复核即闭环，设备部门可抽查。同原因可勾选后一次写结论批量复核（每次最多 {{ batch_max }} 条）。</p>
+{% if awaiting_final %}<h3>已初核、待设备部门终核（高危）· {{ awaiting_final|length }} 条</h3>
+<table><tr><th>设备</th><th>原因</th><th>说明</th><th>初核</th></tr>
+{% for f in awaiting_final %}<tr id="flag-{{ f.id }}" data-kind="{{ f.kind }}" data-code="{{ f.code }}"><td>{{ f.code }} {{ f.name }}</td><td class="red">{{ f.kind }}</td><td>{{ f.detail }}</td><td>{{ f.staff_reviewer }} {{ f.staff_reviewed_at|t }}：{{ f.staff_review_note }}</td></tr>{% endfor %}</table>{% endif %}
+{% for g in groups %}<h3 id="group-{{ g.index }}">{{ g.risk_name }} · {{ g.kind }} · {{ g.rows|length }} 条</h3>
+<table><tr><th>选</th><th>设备</th><th>点检</th><th>签名</th><th>说明</th><th>标出时间</th><th>状态</th><th>处理</th></tr>
+{% for f in g.rows %}<tr id="flag-{{ f.id }}" data-kind="{{ f.kind }}" data-code="{{ f.code }}" data-stage="{{ f.stage }}">
+<td>{% if f.can_review %}<input type="checkbox" name="flag_ids" value="{{ f.id }}" form="batch-{{ g.index }}">{% endif %}</td>
+<td>{{ f.code }} {{ f.name }}</td><td><a href="/records/{{ f.submission_id }}">{{ f.biz_date }} {{ f.shift_name }}</a></td><td>{{ f.signer }}</td><td>{{ f.detail }}</td><td>{{ f.created_at|t }}</td>
+<td>{{ f.stage }}{% if f.reviewed_at %}<br>{{ f.reviewer }} {{ f.reviewed_at|t }}：{{ f.review_note }}{% endif %}
+{% if f.staff_reviewed_at %}<br><span class="muted">事业部初核：{{ f.staff_reviewer }} {{ f.staff_reviewed_at|t }}：{{ f.staff_review_note }}</span>{% endif %}
+{% if f.spot_checked_at %}<br><span class="muted">部门抽查：{{ f.spot_checker }} {{ f.spot_checked_at|t }}：{{ f.spot_check_note }}</span>{% endif %}
+{% if f.dispute_hold %}<br><span class="red">争议保留中</span>{% if f.dispute_note %}：{{ f.dispute_note }}{% endif %}{% endif %}
+{% if f.history %}<details><summary>复核留痕 {{ f.history|length }} 条</summary>{% for h in f.history %}<div class="muted">{{ h.created_at|t }} {{ h.stage }} · {{ h.actor }}{% if h.batch_size > 1 %}（同原因批量 {{ h.batch_size }} 条）{% endif %}：{{ h.note }}</div>{% endfor %}</details>{% endif %}</td>
+<td>{% if f.can_review %}<form method="post" action="/flags/{{ f.id }}/review"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="show" value="{{ show }}">
+<select name="conclusion">{% for c in conclusions %}<option>{{ c }}</option>{% endfor %}</select> <input name="note" placeholder="一句结论" size="12"> <button>{{ f.review_label }}</button></form>{% endif %}
+{% if f.can_spot %}<form method="post" action="/flags/{{ f.id }}/spot-check"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="show" value="{{ show }}">
+<select name="decision"><option value="accept">抽查认可</option><option value="reopen">退回重核</option></select> <input name="note" placeholder="抽查意见" size="10"> <button class="secondary">抽查</button></form>{% endif %}
+{% if can.review_flags %}<form method="post" action="/flags/{{ f.id }}/dispute"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="show" value="{{ show }}">
+{% if f.dispute_hold %}<input type="hidden" name="hold" value="0"> <button class="secondary">解除争议保留</button>{% else %}<input type="hidden" name="hold" value="1"><input name="note" placeholder="保留原因" size="8"> <button class="secondary">争议保留</button>{% endif %}</form>{% endif %}
+{% if not f.can_review and not f.can_spot and not can.review_flags %}<span class="muted">待设备部门/事业部设备员复核</span>{% endif %}</td></tr>{% endfor %}</table>
+{% if g.reviewable > 0 %}<form id="batch-{{ g.index }}" method="post" action="/flags/batch-review"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="show" value="{{ show }}">
+同原因批量复核（勾选上表的「{{ g.kind }}」，每次最多 {{ batch_max }} 条）：<select name="conclusion">{% for c in conclusions %}<option>{{ c }}</option>{% endfor %}</select> <input name="note" placeholder="一句结论" size="16"> <button>批量复核勾选的</button></form>{% endif %}
+{% else %}<p class="muted">{% if show == 'spot' %}没有待抽查的事业部已闭环标红。{% else %}没有待复核的标红。{% endif %}</p>{% endfor %}</div>
+{% endblock %}

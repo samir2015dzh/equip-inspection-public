@@ -1,0 +1,71 @@
+{# 保养与精度检测计划·月计划（工单 #38）：一级保养、二级保养、精度检测排在一张表里，按计划月份看。
+   标红三种：同设备同类型同月份重复上报（项目方定「提示后还能报，但是后台会标红提醒设备管理部门」）、
+   精度检测距上次检测超过阈值、精度检测缺上次检测时间（判断不了间隔）。都只提醒、不拦截。
+   二级保养每个事业部每月至少一台，未达标的标出；一级保养按年度指标看累计进度，落后就提醒之后每月至少要排几台。
+   「导出计划表」按厂里现行表格的版式出 Excel（#61），附空白的一保考核评分表。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>保养与精度检测计划 · {{ month }}</h2>
+<p><a href="/maintenance-plans?month={{ prev_month }}">← {{ prev_month }}</a>　<a href="/maintenance-plans">下月（本月上报的）</a>　<a href="/maintenance-plans?month={{ next_month }}">{{ next_month }} →</a>
+　|　<a href="/maintenance-plans/precision">年度精度检测计划</a>　<a href="/maintenance-plans/last-tests">上次精度检测时间</a>{% if can.manage_maintenance_quotas %}　<a href="/maintenance-plans/settings">指标与设置</a>{% endif %}</p>
+<p class="muted">{{ publish_text }}。精度检测距上次检测超过 {{ settings.interval_days }} 天标红提醒。</p>
+<p><a href="/maintenance-plans/sheet.xlsx?month={{ month }}">导出 {{ month }} 计划表（Excel）</a>　<a href="/maintenance-plans/stats.xlsx?year={{ month[:4] }}">导出 {{ month[:4] }} 年一二级保养统计（Excel）</a>
+<span class="muted">专项维保设备编号带 *，在「设备名单」里标。统计按已上报的计划算。</span></p>
+<p>本月计划 <b>{{ active_count }}</b> 条{% if duplicate_count %}，<span class="red">重复上报 {{ duplicate_count }} 条</span>{% endif %}{% if interval_over_count %}，<span class="red">精度检测间隔超期 {{ interval_over_count }} 条</span>{% endif %}{% if interval_missing_count %}，<span class="orange">缺上次检测时间 {{ interval_missing_count }} 条</span>{% endif %}{% if level2_short %}，<span class="red">二级保养未达标 {{ level2_short }} 个事业部</span>{% endif %}。</p>
+</div>
+
+{% if pending %}
+<div class="card" style="border:2px solid #e65100"><h3>确认重复上报？</h3>
+<p>{{ pending.code }} 的 {{ pending.kind }} 在 {{ month }} 已有这些计划：</p>
+<ul>{% for e in pending.existing %}<li>计划日期 {{ e.plan_date }}，{{ e.reported_by }} 于 {{ e.reported_at }} 上报</li>{% endfor %}</ul>
+<p class="muted">确认后照样上报，计划表上这一组标红，并发通知提醒设备部门核对。不需要的话直接离开本页即可，什么都不会写入。</p>
+<form method="post" action="/maintenance-plans/report"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="confirm" value="1"><input type="hidden" name="month" value="{{ month }}">
+<input type="hidden" name="device_code" value="{{ pending.code }}"><input type="hidden" name="kind" value="{{ pending.kind }}">
+<input type="hidden" name="plan_date" value="{{ pending.plan_date }}"><input type="hidden" name="note" value="{{ pending.note }}">
+<button class="danger">确认仍要上报</button></form></div>
+{% endif %}
+
+{% if can.report_maintenance_plans %}
+<div class="card"><h3>上报计划</h3>
+<p class="muted">一二级保养每月报下个月的；精度检测年底报下一年度的，按计划日期落到各月。同设备、同类型、同月份已有计划的会先提示，确认后还能报。</p>
+<form method="post" action="/maintenance-plans/report"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="month" value="{{ month }}">
+设备编号 <input name="device_code" list="device-codes" size="14" required>
+<datalist id="device-codes">{% for d in devices %}<option value="{{ d.code }}">{{ d.name }}（{{ d.division }}）</option>{% endfor %}</datalist>
+类型 <select name="kind">{% for k in kinds %}<option>{{ k }}</option>{% endfor %}</select>
+计划日期 <input type="date" name="plan_date" min="{{ today }}" required>
+备注 <input name="note" size="24" maxlength="200">
+<button>上报</button></form></div>
+{% endif %}
+
+<div class="card"><h3>{{ month }} 计划表</h3>
+<table><tr><th>事业部</th><th>类型</th><th>设备编号</th><th>设备名称</th><th>计划日期</th><th>上报人</th><th>提醒</th><th>备注</th>{% if can.report_maintenance_plans %}<th>撤回</th>{% endif %}</tr>
+{% for r in rows %}<tr{% if r.withdrawn_at %} class="grey"{% endif %}>
+<td>{{ r.division }}</td><td>{{ r.kind }}</td>
+<td{% if r.duplicate or r.interval_over %} class="cell-red"{% endif %}>{% if r.withdrawn_at %}<s>{{ r.device_code }}</s>{% else %}{{ r.device_code }}{% endif %}</td>
+<td>{{ r.device_name }}</td><td>{{ r.plan_date }}</td><td>{{ r.reported_by }}<br><span class="muted">{{ r.reported_at }}</span></td>
+<td>{% if r.withdrawn_at %}<span class="muted">已撤回：{{ r.withdraw_reason }}（{{ r.withdrawn_by }}，{{ r.withdrawn_at }}）</span>{% else %}
+{% if r.duplicate %}<span class="red">重复上报：同月同类共 {{ r.same_group }} 条</span>{% if r.dup_confirmed %}<span class="muted">（这条是提示后坚持上报的）</span>{% endif %}<br>{% endif %}
+{% if r.interval_over %}<span class="red">{{ r.interval_text }}</span>{% elif r.interval_missing %}<span class="orange">{{ r.interval_text }}</span>{% elif r.interval_text %}<span class="muted">{{ r.interval_text }}</span>{% endif %}
+{% endif %}</td>
+<td>{{ r.note }}</td>
+{% if can.report_maintenance_plans %}<td>{% if not r.withdrawn_at %}<form method="post" action="/maintenance-plans/{{ r.id }}/withdraw"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<input type="hidden" name="month" value="{{ month }}"><input name="reason" size="10" placeholder="原因（必填）"> <button class="secondary">撤回</button></form>{% endif %}</td>{% endif %}
+</tr>{% else %}<tr><td colspan="9" class="muted">{{ month }} 还没有上报计划。</td></tr>{% endfor %}
+</table></div>
+
+<div class="grid2">
+<div class="card"><h3>二级保养 · {{ month }} 达标情况</h3>
+<p class="muted">每个事业部每个月至少排一台（可多排）。</p>
+<table><tr><th>事业部</th><th>已排台数</th><th>达标</th></tr>
+{% for s in level2 %}<tr><td>{{ s.division }}</td><td>{{ s.devices }}</td><td>{% if s.met %}<span class="green">达标</span>{% else %}<span class="red">未排，至少要排一台</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="3" class="muted">没有事业部。</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h3>一级保养 · 年度进度</h3>
+<p class="muted">按年度指标均匀摊到各月判进度（到 {{ month }} 为止），按已上报的计划数算，撤回的不算，同设备同月重复报的只算一台次。</p>
+<table><tr><th>事业部</th><th>指标</th><th>到本月已排</th><th>情况</th></tr>
+{% for p in level1 %}<tr><td>{{ p.division }}</td><td>{% if p.target is not none %}{{ p.target }}{% else %}<span class="muted">未设</span>{% endif %}</td><td>{{ p.done }}</td>
+<td>{% if p.alert %}<span class="red">{{ p.text }}</span>{% else %}{{ p.text }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">没有事业部。</td></tr>{% endfor %}</table></div>
+</div>
+{% endblock %}

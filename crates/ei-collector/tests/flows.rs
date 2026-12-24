@@ -1,0 +1,846 @@
+//! 采集端流程测试：从 HTTP 入口驱动（与手机走同一条路），覆盖扫码、班次自选、收妥、两档改单、补充上报、限流、
+//! 后台封包与心跳、配置包导入。
+//!
+//! 时间口径：网页时钟一律注入固定时刻（厂区 +08:00），断言不依赖跑测时的真实钟点——不会因为在换班附近跑测而飘红。
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use chrono::Utc;
+use ei_collector::web::{AppState, RateLimits};
+use ei_collector::worker::{FixedPackSettings, apply_config, import_config_packages, package_pending, send_heartbeat};
+use ei_collector::{Clock, CollectorConfig};
+use ei_core::calendar::{FactoryTime, parse_moment};
+use ei_core::contract::*;
+use ei_core::ferry_package::{self, INBOUND_KINDS, Kind, qr_token_digest};
+use http_body_util::BodyExt;
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+const PASS: &str = "test-pass";
+
+struct Env {
+    _dir: tempfile::TempDir,
+    config: CollectorConfig,
+    now: Arc<Mutex<FactoryTime>>,
+    app: Router,
+}
+
+fn moment(text: &str) -> FactoryTime {
+    parse_moment(text).expect("合法时刻")
+}
+
+fn item(id: i64, seq: i64, part: &str, name: &str, kind: &str, range: Option<(f64, f64)>, safety: bool) -> ConfigItem {
+    ConfigItem {
+        id,
+        seq,
+        part: part.into(),
+        name: name.into(),
+        standard: "目视无异常".into(),
+        method: "目视".into(),
+        fill_kind: kind.into(),
+        range_low: range.map(|r| r.0),
+        range_high: range.map(|r| r.1),
+        low_inclusive: true,
+        high_inclusive: true,
+        range_unit: if range.is_some() { "MPa".into() } else { String::new() },
+        required: false,
+        safety_critical: safety,
+    }
+}
+
+fn device(id: i64, code: &str, token: &str, template: Option<i64>, status: &str) -> ConfigDevice {
+    ConfigDevice {
+        device_id: id,
+        code: code.into(),
+        name: format!("测试机{code}"),
+        division: "精密加工事业部".into(),
+        team: "甲班组".into(),
+        template_id: template,
+        qr_token_hash: ei_core::ferry_package::qr_token_digest(token),
+        shift_plan_names: "早班、中班、晚班".into(),
+        status: status.into(),
+        status_since: "2026-12-01".into(),
+        status_until: String::new(),
+        recent_shifts: vec![],
+        open_abnormal_items: vec![],
+    }
+}
+
+fn sample_config(generated_at: &str) -> ConfigPayload {
+    ConfigPayload {
+        generated_at: generated_at.into(),
+        templates: vec![ConfigTemplate {
+            id: 1,
+            name: "数控机床日常点检表".into(),
+            version: 2,
+            items: vec![
+                item(11, 1, "主轴系统", "主轴运转声音", "check", None, false),
+                item(12, 2, "液压系统", "液压系统油压", "numeric", Some((0.4, 0.6)), false),
+                item(13, 3, "安全装置", "急停按钮功能", "check", None, true),
+            ],
+        }],
+        devices: vec![
+            device(7, "D-01", "tok-1", Some(1), "在用"),
+            device(8, "D-02", "tok-2", Some(1), "封存"),
+            device(9, "D-03", "tok-3", None, "在用"),
+        ],
+        revoked_tokens: vec![ConfigRevokedToken {
+            token_hash: qr_token_digest("old-1"),
+            device_code: "D-01".into(),
+            device_name: "测试机D-01".into(),
+            kind: "reissued".into(),
+            revoked_at: "2026-12-10T10:00:00+08:00".into(),
+        }],
+        // #21：现有用例按「补充上报已打开、快捷标签未在主系统维护」的部署来测；关着的情形见 flows.rs 的 #21 用例
+        fault_tags: vec![],
+        abnormal_report_enabled: ConfigAbnormalReport::Whole(true),
+        shift_work_hours: None,
+    }
+}
+
+fn setup_with(now: &str, rate: RateLimits) -> Env {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let config = CollectorConfig {
+        data_dir: dir.path().join("data"),
+        ferry_outbox: dir.path().join("outbox"),
+        config_inbox: dir.path().join("config-inbox"),
+        passphrase: PASS.into(),
+        bind: "127.0.0.1:0".into(),
+    };
+    let clock_time = Arc::new(Mutex::new(moment(now)));
+    let shared = clock_time.clone();
+    let clock: Clock = Arc::new(move || *shared.lock().expect("时钟锁"));
+    let upload = ei_collector::form::UploadLimits { max_photo_bytes: 1024 * 1024, max_form_bytes: 8 * 1024 * 1024 };
+    let state = AppState::with_limits(config.clone(), clock, upload, rate).expect("建状态");
+    let mut connection = config.connect().expect("连库");
+    apply_config(&mut connection, &sample_config("2026-12-11T08:00:00+08:00")).expect("导入配置");
+    Env { _dir: dir, config, now: clock_time, app: ei_collector::router(state) }
+}
+
+fn setup(now: &str) -> Env {
+    setup_with(now, RateLimits { records_per_hour: 12, photos_per_hour: 30 })
+}
+
+struct Resp {
+    status: StatusCode,
+    body: String,
+    location: String,
+    cookies: Vec<String>,
+}
+
+impl Resp {
+    /// 把 Set-Cookie 换成请求用的 Cookie 头（只取名=值）。
+    fn cookie(&self) -> String {
+        self.cookies.iter().map(|c| c.split(';').next().unwrap_or_default().to_string()).collect::<Vec<_>>().join("; ")
+    }
+}
+
+async fn send(app: &Router, request: Request<Body>) -> Resp {
+    let response = app.clone().oneshot(request).await.expect("请求");
+    let status = response.status();
+    let location = response.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let cookies = response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(String::from).collect();
+    let body = String::from_utf8_lossy(&response.into_body().collect().await.expect("读体").to_bytes()).to_string();
+    Resp { status, body, location, cookies }
+}
+
+async fn get(app: &Router, path: &str, cookie: &str) -> Resp {
+    let mut builder = Request::get(path);
+    if !cookie.is_empty() {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    send(app, builder.body(Body::empty()).expect("请求")).await
+}
+
+const BOUNDARY: &str = "----eiTestBoundary";
+
+fn multipart(fields: &[(&str, &str)], files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+    }
+    for (name, data) in files {
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"p.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    body
+}
+
+async fn post(app: &Router, path: &str, fields: &[(&str, &str)], files: &[(&str, Vec<u8>)], cookie: &str, json_mode: bool) -> Resp {
+    let mut builder = Request::post(path).header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"));
+    if !cookie.is_empty() {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if json_mode {
+        builder = builder.header("X-Submit-Mode", "async");
+    }
+    send(app, builder.body(Body::from(multipart(fields, files))).expect("请求")).await
+}
+
+/// 从页面里取隐藏字段的值。
+fn hidden(page: &str, name: &str) -> String {
+    let marker = format!("name=\"{name}\" value=\"");
+    let start = page.find(&marker).unwrap_or_else(|| panic!("页面里没有 {name}")) + marker.len();
+    page[start..].split('"').next().unwrap_or_default().to_string()
+}
+
+fn plate() -> Vec<u8> {
+    ei_core::photo::sample_jpeg(1, Some(&moment("2026-12-21T09:20:00+08:00")))
+}
+
+/// 打开填表页并按页面上的隐藏字段提交一份完整的点检（item 12 填 value）。
+async fn submit_full(env: &Env, cookie: &str, value: &str, extra: &[(&str, &str)], with_plate: bool) -> Resp {
+    let page = get(&env.app, "/f/tok-1", cookie).await;
+    let (open_id, biz_date, shift_key) = (hidden(&page.body, "open_id"), hidden(&page.body, "biz_date"), hidden(&page.body, "shift_key"));
+    let mut fields = vec![
+        ("open_id", open_id.as_str()),
+        ("biz_date", biz_date.as_str()),
+        ("shift_key", shift_key.as_str()),
+        ("signer", "张三"),
+        ("status_11", "normal"),
+        ("value_12", value),
+        ("status_13", "normal"),
+    ];
+    fields.extend_from_slice(extra);
+    let files = if with_plate { vec![("plate_file", plate())] } else { vec![] };
+    post(&env.app, "/f/tok-1/submit", &fields, &files, cookie, false).await
+}
+
+fn count(env: &Env, sql: &str) -> i64 {
+    env.config.connect().expect("连库").query_row(sql, [], |row| row.get(0)).expect("查询")
+}
+
+#[tokio::test]
+async fn 首页与健康检查() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    assert!(get(&env.app, "/", "").await.body.contains("扫描设备上的二维码"));
+    let health = get(&env.app, "/healthz", "").await;
+    assert_eq!((health.status, health.body.as_str()), (StatusCode::OK, "ok"));
+}
+
+#[tokio::test]
+async fn 扫码_无效令牌404_作废令牌410() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let missing = get(&env.app, "/f/nope", "").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.body.contains("二维码无效"));
+    let revoked = get(&env.app, "/f/old-1", "").await;
+    assert_eq!(revoked.status, StatusCode::GONE);
+    assert!(revoked.body.contains("该标签已作废，请使用新标签") && revoked.body.contains("D-01"));
+}
+
+#[tokio::test]
+async fn 班次自选_当前班与下一班二次确认与范围外() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let page = get(&env.app, "/f/tok-1", "").await;
+    assert!(page.body.contains("正在填写：12 月 21 日 早班（08:30–16:30）"));
+    assert!(page.body.contains("id=\"fill-form\"") && page.body.contains("data-fill-kind=\"numeric\""));
+    assert!(page.body.contains("name=\"status_11\"") && page.body.contains("本组全部正常"));
+    // 上一班（晚班 08:30 下班，迟交护栏到 10:30）仍可选
+    assert!(page.body.contains("?shift=2026-12-21.night"));
+    let outside = get(&env.app, "/f/tok-1?shift=2026-12-20.early", "").await;
+    assert!(outside.body.contains("已不在可选范围"));
+    // 23:15：已进入次日晚班提前护栏，默认落下一班，先弹二次确认
+    *env.now.lock().expect("锁") = moment("2026-12-21T23:15:00+08:00");
+    let confirm = get(&env.app, "/f/tok-1", "").await;
+    assert!(confirm.body.contains("确认给下一班填写") && confirm.body.contains("?shift=2026-12-22.night"));
+    assert!(!confirm.body.contains("id=\"fill-form\""));
+    let chosen = get(&env.app, "/f/tok-1?shift=2026-12-22.night", "").await;
+    assert!(chosen.body.contains("正在填写：12 月 22 日 晚班（00:00–08:30）"));
+}
+
+#[tokio::test]
+async fn 超过迟交护栏不算原班次_内容保留() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let page = get(&env.app, "/f/tok-1?shift=2026-12-21.night", "").await;
+    let open_id = hidden(&page.body, "open_id");
+    // 10:45 才提交：晚班迟交护栏 10:30 已过
+    *env.now.lock().expect("锁") = moment("2026-12-21T10:45:00+08:00");
+    let fields = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "night"),
+        ("signer", "李四"),
+        ("status_11", "normal"),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", false).await;
+    assert!(response.body.contains("迟交护栏") && response.body.contains("李四"));
+    assert!(response.body.contains("正在填写：12 月 21 日 早班"));
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records"), 0);
+}
+
+#[tokio::test]
+async fn 首次提交收妥_入库登记任务照片落盘_收据() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let response = submit_full(&env, "", "0.7", &[], true).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert!(response.location.starts_with("/f/tok-1/r/"));
+    assert!(response.cookies.iter().any(|c| c.starts_with("edit_2026-12-21_early=") && c.contains("HttpOnly") && c.contains("Path=/f/tok-1")));
+    let uuid = response.location.rsplit('/').next().expect("编号").to_string();
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE record_kind='submission' AND version=1"), 1);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM task_queue WHERE kind='package_records' AND state='pending'"), 1);
+    assert!(env.config.spool_dir().join(&uuid).join("plate").is_file());
+    let hash: String = env.config.connect().expect("连库").query_row("SELECT edit_token_hash FROM records", [], |r| r.get(0)).expect("查");
+    assert_eq!(hash.len(), 64, "库里只存凭证摘要");
+    let receipt = get(&env.app, &response.location, "").await;
+    assert!(receipt.body.contains("提交成功") && receipt.body.contains("自动判为异常") && receipt.body.contains("第 1 版"));
+}
+
+#[tokio::test]
+async fn 表没填完整当场提示且保留内容() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let page = get(&env.app, "/f/tok-1", "").await;
+    let open_id = hidden(&page.body, "open_id");
+    let base = [("open_id", open_id.as_str()), ("biz_date", "2026-12-21"), ("shift_key", "early")];
+    // 没签名
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("status_11", "normal"), ("value_12", "0.55"), ("status_13", "normal"), ("note_11", "备注甲")]);
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", false).await;
+    assert!(response.body.contains("请在最后一栏签上你的姓名") && response.body.contains("0.55") && response.body.contains("备注甲"));
+    // 漏选一项
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("signer", "王五"), ("status_11", "normal"), ("value_12", "0.5")]);
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", false).await;
+    assert!(response.body.contains("还有 1 项没选") && response.body.contains("急停按钮功能") && response.body.contains("王五"));
+    // 首次没拍铭牌
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("signer", "王五"), ("status_11", "normal"), ("value_12", "0.5"), ("status_13", "normal")]);
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[], "", false).await;
+    assert!(response.body.contains("必须拍设备标识牌"));
+    // 数值项填的不是数字
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("signer", "王五"), ("status_11", "normal"), ("value_12", "abc"), ("status_13", "normal")]);
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", false).await;
+    assert!(response.body.contains("请填数字"));
+    // JSON 模式：只回提示与新的打开编号
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("status_11", "normal"), ("value_12", "0.5"), ("status_13", "normal")]);
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", true).await;
+    let body: serde_json::Value = serde_json::from_str(&response.body).expect("JSON");
+    assert_eq!(body["ok"], false);
+    assert!(body["open_id"].as_str().is_some_and(|v| !v.is_empty()));
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records"), 0);
+}
+
+#[tokio::test]
+async fn 再提交先提醒_确认后按修改_互改须填原因() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let first = submit_full(&env, "", "0.5", &[], true).await;
+    let cookie = first.cookie();
+    // 持凭证的原终端：没勾确认 → 提醒
+    let again = submit_full(&env, &cookie, "0.5", &[], false).await;
+    assert!(again.body.contains("本班已由 张三 于 09:30 提交过") && again.body.contains("确认按修改处理"));
+    // 勾了确认、把 11 由正常改异常、没填原因 → 拦下，签名保留
+    let page = get(&env.app, "/f/tok-1", &cookie).await;
+    assert!(page.body.contains("id=\"fill-form\""), "原终端仍看到改单表");
+    let open_id = hidden(&page.body, "open_id");
+    let fields = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("signer", "张三改"),
+        ("confirm_modify", "1"),
+        ("status_11", "abnormal"),
+        ("note_11", "异响"),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    let response = post(&env.app, "/f/tok-1/submit", &fields, &[], &cookie, false).await;
+    assert!(response.body.contains("请填写修改原因") && response.body.contains("张三改"));
+    let mut with_reason = fields.to_vec();
+    with_reason.push(("edit_reason", "运行中发现异响"));
+    let response = post(&env.app, "/f/tok-1/submit", &with_reason, &[], &cookie, false).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert!(response.cookies.is_empty(), "改单沿用首次凭证，不再新发");
+    assert_eq!(count(&env, "SELECT MAX(version) FROM records WHERE record_kind='submission'"), 2);
+    // 改单不重拍铭牌：第 2 版任务的照片清单里没有铭牌
+    let photos: String = env
+        .config
+        .connect()
+        .expect("连库")
+        .query_row("SELECT payload_json FROM task_queue ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+        .expect("查");
+    assert!(!photos.contains("\"plate\""));
+}
+
+#[tokio::test]
+async fn 无凭证终端只能补充上报_直接改单409() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    submit_full(&env, "", "0.5", &[], true).await;
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert!(other.body.contains("追加异常补充上报") && !other.body.contains("id=\"fill-form\""));
+    let open_id = hidden(&other.body, "open_id");
+    let fields = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("signer", "赵六"),
+        ("confirm_modify", "1"),
+        ("status_11", "normal"),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    let refused = post(&env.app, "/f/tok-1/submit", &fields, &[], "", false).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(refused.body.contains("只有那部手机能修改"));
+    // 补充上报：不勾任何项被拦；勾一项带说明与故障照收妥
+    let base = [("open_id", open_id.as_str()), ("biz_date", "2026-12-21"), ("shift_key", "early"), ("signer", "赵六")];
+    let none = post(&env.app, "/f/tok-1/supplement", &base, &[], "", false).await;
+    assert!(none.body.contains("请至少勾选一项"));
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("abnormal_11", "1"), ("note_11", "补报：主轴异响")]);
+    let ok = post(&env.app, "/f/tok-1/supplement", &fields, &[("fault_11", ei_core::photo::sample_jpeg(5, None))], "", false).await;
+    assert_eq!(ok.status, StatusCode::SEE_OTHER);
+    assert!(ok.location.contains("/s/"));
+    let receipt = get(&env.app, &ok.location, "").await;
+    assert!(receipt.body.contains("异常补充上报已提交") && receipt.body.contains("补报：主轴异响"));
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE record_kind='supplement' AND version=0"), 1);
+}
+
+#[tokio::test]
+async fn 提交编号重发幂等_补发凭证() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let first = submit_full(&env, "", "0.5", &[("submit_id", "page-0001-abcd")], true).await;
+    // 响应丢了（浏览器没拿到 Cookie），页面原样重发同一提交编号
+    let page = get(&env.app, "/f/tok-1", "").await;
+    let open_id = hidden(&page.body, "open_id");
+    let fields = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("submit_id", "page-0001-abcd"),
+        ("signer", "张三"),
+        ("status_11", "normal"),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    let again = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", true).await;
+    let body: serde_json::Value = serde_json::from_str(&again.body).expect("JSON");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["receipt_url"].as_str(), Some(first.location.as_str()));
+    assert!(again.cookies.iter().any(|c| c.starts_with("edit_2026-12-21_early=")), "补发修改凭证");
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records"), 1);
+    // 新凭证生效、旧凭证作废
+    let new_cookie = again.cookie();
+    assert!(get(&env.app, "/f/tok-1", &new_cookie).await.body.contains("id=\"fill-form\""));
+    assert!(!get(&env.app, "/f/tok-1", &first.cookie()).await.body.contains("id=\"fill-form\""));
+}
+
+#[tokio::test]
+async fn 令牌每小时限额超限429并留痕() {
+    let env = setup_with("2026-12-21T09:30:00+08:00", RateLimits { records_per_hour: 2, photos_per_hour: 30 });
+    let first = submit_full(&env, "", "0.5", &[], true).await;
+    let cookie = first.cookie();
+    assert_eq!(submit_full(&env, &cookie, "0.5", &[("confirm_modify", "1")], false).await.status, StatusCode::SEE_OTHER);
+    let third = submit_full(&env, &cookie, "0.5", &[("confirm_modify", "1")], false).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(third.body.contains("每小时 2 次的上限") && third.body.contains("请 10:30 以后再交"), "超限提示写明几点以后可再交（厂区时间）");
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM token_hits WHERE outcome='refused'"), 1);
+    // 一小时后额度恢复
+    *env.now.lock().expect("锁") = moment("2026-12-21T10:31:00+08:00");
+    assert_eq!(submit_full(&env, &cookie, "0.5", &[("confirm_modify", "1")], false).await.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn 设备兜底_未绑模板_免检状态_临时试车() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    assert!(get(&env.app, "/f/tok-3", "").await.body.contains("尚未配置点检模板"));
+    let exempt = get(&env.app, "/f/tok-2", "").await;
+    assert!(exempt.body.contains("期间免检") && exempt.body.contains("临时试车点检") && !exempt.body.contains("id=\"fill-form\""));
+    let trial = get(&env.app, "/f/tok-2?trial=1", "").await;
+    assert!(trial.body.contains("id=\"fill-form\"") && trial.body.contains("name=\"trial\" value=\"1\""));
+    let open_id = hidden(&trial.body, "open_id");
+    let fields = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("trial", "1"),
+        ("signer", "试车员"),
+        ("status_11", "normal"),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    let ok = post(&env.app, "/f/tok-2/submit", &fields, &[("plate_file", plate())], "", false).await;
+    assert_eq!(ok.status, StatusCode::SEE_OTHER);
+    let payload: String = env.config.connect().expect("连库").query_row("SELECT payload_json FROM task_queue", [], |r| r.get(0)).expect("查");
+    assert!(payload.contains("\"trial_run\":true"));
+    // 不带试车标记直接提交：明确告知不收
+    let mut plain = fields.to_vec();
+    plain.retain(|(k, _)| *k != "trial");
+    let refused = post(&env.app, "/f/tok-2/submit", &plain, &[("plate_file", plate())], "", false).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn 免检申报收妥() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    assert!(get(&env.app, "/f/tok-1/exception", "").await.body.contains("本班免检申报"));
+    let request = Request::post("/f/tok-1/exception")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("reason=%E5%81%9C%E6%9C%BA%E7%BB%B4%E4%BF%AE&detail=&declarer=%E5%BC%A0%E4%B8%89&submit_id=exc-flow-0001"))
+        .expect("请求");
+    let response = send(&env.app, request).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER, "免检申报收妥应 303 跳收据页防刷新重交");
+    let receipt = get(&env.app, &response.location, "").await;
+    assert!(receipt.body.contains("免检申报已提交"), "{}", receipt.body);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE record_kind='exception'"), 1);
+}
+
+#[tokio::test]
+async fn 后台一轮_切分封包_记录内容完整_心跳() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let first = submit_full(&env, "", "0.7", &[], true).await;
+    let cookie = first.cookie();
+    // 0.7（超限自动判异常）改成 0.5：正常↔异常互改须填原因
+    let second = submit_full(&env, &cookie, "0.5", &[("confirm_modify", "1"), ("edit_reason", "看错表了")], false).await;
+    assert_eq!(second.status, StatusCode::SEE_OTHER);
+    let mut connection = env.config.connect().expect("连库");
+    // 每包最多 1 条：两条记录切成两个包
+    let written = package_pending(&env.config, &mut connection, &FixedPackSettings { records: 10, bytes: 1 }).expect("封包");
+    assert_eq!(written, 2);
+    let packages = ferry_package::list_ready_packages(&env.config.ferry_outbox);
+    assert_eq!(packages.len(), 2);
+    let mut versions = Vec::new();
+    for name in &packages {
+        let data = std::fs::read(env.config.ferry_outbox.join(name)).expect("读包");
+        let (header, payload) = ferry_package::open_package(name, &data, PASS, &INBOUND_KINDS).expect("解包");
+        assert_eq!(header.kind, "batch");
+        let batch: BatchPayload = serde_json::from_value(payload).expect("batch");
+        for value in batch.records {
+            let Record::Submission { data, .. } = serde_json::from_value::<Record>(value).expect("记录") else { panic!("应为点检提交") };
+            if data.version == 1 {
+                assert_eq!(data.plate_photo.as_ref().and_then(|p| p.bytes()), Some(plate()));
+                assert!(data.results.iter().any(|r| r.item_id == 12 && r.status == "abnormal" && r.auto_abnormal));
+                assert_eq!((data.template_id, data.template_version, data.device_id), (1, 2, 7));
+            } else {
+                assert!(data.plate_photo.is_none());
+            }
+            versions.push(data.version);
+        }
+    }
+    versions.sort();
+    assert_eq!(versions, vec![1, 2]);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE packaged_at IS NULL"), 0);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM task_queue WHERE state='done'"), 2);
+    assert!(std::fs::read_dir(env.config.spool_dir()).expect("暂存区").next().is_none(), "封包后暂存照片已删");
+    // 收据页显示已打包
+    assert!(get(&env.app, &first.location, "").await.body.contains("已加密打包"));
+    // 心跳
+    send_heartbeat(&env.config, &mut connection).expect("心跳");
+    let heartbeat = ferry_package::list_ready_packages(&env.config.ferry_outbox).into_iter().find(|n| n.contains("_heartbeat_")).expect("有心跳包");
+    let data = std::fs::read(env.config.ferry_outbox.join(&heartbeat)).expect("读包");
+    let (_, payload) = ferry_package::open_package(&heartbeat, &data, PASS, &INBOUND_KINDS).expect("解包");
+    let beat: HeartbeatPayload = serde_json::from_value(payload).expect("心跳");
+    assert_eq!(beat.unpacked_records, 0);
+}
+
+#[test]
+fn 配置包导入_只收更新的() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let mut connection = env.config.connect().expect("连库");
+    let write = |config: &ConfigPayload| {
+        let (_, name, data) = ferry_package::build_package(Kind::Config, &serde_json::to_value(config).expect("JSON"), PASS, Utc::now());
+        ferry_package::write_atomically(&env.config.config_inbox, &name, &data).expect("写包");
+    };
+    let mut newer = sample_config("2026-12-12T08:00:00+08:00");
+    newer.devices[0].name = "新名称".into();
+    write(&newer);
+    assert_eq!(import_config_packages(&env.config, &mut connection).expect("导入"), 1);
+    let mut older = sample_config("2026-12-01T08:00:00+08:00");
+    older.devices[0].name = "旧名称".into();
+    write(&older);
+    assert_eq!(import_config_packages(&env.config, &mut connection).expect("导入"), 0);
+    let name: String = connection.query_row("SELECT name FROM devices WHERE device_id=7", [], |r| r.get(0)).expect("查");
+    assert_eq!(name, "新名称");
+    assert!(ferry_package::list_ready_packages(&env.config.config_inbox).is_empty(), "处理过的包都移走了");
+    // 篡改包进隔离区
+    std::fs::create_dir_all(&env.config.config_inbox).expect("建目录");
+    std::fs::write(env.config.config_inbox.join("x_config_bad.pkg"), b"garbage").expect("写");
+    assert_eq!(import_config_packages(&env.config, &mut connection).expect("导入"), 0);
+    assert!(env.config.data_dir.join("config-rejected").join("x_config_bad.pkg").is_file());
+}
+
+// ------------------------------------------------------------------ #21 收官补遗批
+
+/// 主系统重发一份配置包（比当前新），按需改快捷标签与补充上报开关。
+fn reapply(env: &Env, generated_at: &str, change: impl FnOnce(&mut ConfigPayload)) {
+    let mut payload = sample_config(generated_at);
+    change(&mut payload);
+    let mut connection = env.config.connect().expect("连库");
+    assert!(apply_config(&mut connection, &payload).expect("导入配置"), "比本地新的配置包应当应用");
+}
+
+#[tokio::test]
+async fn 工单21_快捷标签以配置包为准_没维护的事业部沿用初始默认() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    // 主系统还没维护：沿用初始默认（COLLECTOR_FAULT_TAGS 未设时为内置默认）
+    let page = get(&env.app, "/f/tok-1", "").await;
+    assert!(page.body.contains("data-tag=\"漏油\""), "没维护时应显示初始默认标签");
+    // 设备员在主系统维护了本事业部的标签：配置包送到后以配置包为准
+    reapply(&env, "2026-12-11T09:00:00+08:00", |p| {
+        p.fault_tags = vec![ConfigFaultTags { division: "精密加工事业部".into(), tags: vec!["油位低".into(), "皮带松".into()] }];
+    });
+    let page = get(&env.app, "/f/tok-1", "").await;
+    assert!(page.body.contains("data-tag=\"油位低\"") && page.body.contains("data-tag=\"皮带松\""));
+    assert!(!page.body.contains("data-tag=\"漏油\""), "维护过以后不再混入初始默认");
+    // 别的事业部维护了、本事业部没维护：本事业部仍沿用初始默认
+    reapply(&env, "2026-12-11T10:00:00+08:00", |p| {
+        p.fault_tags = vec![ConfigFaultTags { division: "重型装配事业部".into(), tags: vec!["液压渗漏".into()] }];
+    });
+    let page = get(&env.app, "/f/tok-1", "").await;
+    assert!(page.body.contains("data-tag=\"漏油\"") && !page.body.contains("液压渗漏"));
+    // 维护成空清单：明确不用快捷标签，标签按钮整排不出
+    reapply(&env, "2026-12-11T11:00:00+08:00", |p| {
+        p.fault_tags = vec![ConfigFaultTags { division: "精密加工事业部".into(), tags: vec![] }];
+    });
+    let page = get(&env.app, "/f/tok-1", "").await;
+    assert!(!page.body.contains("data-tag="), "空清单 = 不显示快捷标签");
+}
+
+#[tokio::test]
+async fn 工单21_补充上报开关关_入口隐藏_直接访问拦下_已收记录照看() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    submit_full(&env, "", "0.5", &[], true).await;
+    // 开着时先补报一条，作为「已有的异常补充上报」
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert!(other.body.contains("id=\"supplement-form\""));
+    let open_id = hidden(&other.body, "open_id");
+    let base = [("open_id", open_id.as_str()), ("biz_date", "2026-12-21"), ("shift_key", "early"), ("signer", "赵六")];
+    let mut fields = base.to_vec();
+    fields.extend_from_slice(&[("abnormal_11", "1"), ("note_11", "补报：主轴异响")]);
+    let ok = post(&env.app, "/f/tok-1/supplement", &fields, &[], "", false).await;
+    assert_eq!(ok.status, StatusCode::SEE_OTHER);
+
+    // 主系统关掉模块，配置包送到
+    reapply(&env, "2026-12-11T09:00:00+08:00", |p| p.abnormal_report_enabled = ConfigAbnormalReport::Whole(false));
+    // 另一部手机再扫：没有补充上报表单，只有说明
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert!(!other.body.contains("id=\"supplement-form\"") && !other.body.contains("id=\"fill-form\""));
+    assert!(other.body.contains("暂未开通「异常补充上报」"));
+    // 直接打开 / 直接提交补充上报：403 拦下并提示
+    let page = get(&env.app, "/f/tok-1/supplement", "").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert!(page.body.contains("暂未开通「异常补充上报」"));
+    let mut again = base.to_vec();
+    again.extend_from_slice(&[("abnormal_12", "1"), ("note_12", "再补一条")]);
+    let refused = post(&env.app, "/f/tok-1/supplement", &again, &[], "", false).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let refused = post(&env.app, "/f/tok-1/supplement", &again, &[], "", true).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(refused.body.contains("\"final\":true"), "页面脚本据此不再重试");
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE record_kind='supplement'"), 1, "关着时一条也没收");
+    // 无凭证直接改单的冲突提示不再引导去补充上报
+    let conflict = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("signer", "赵六"),
+        ("confirm_modify", "1"),
+        ("status_11", "normal"),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    let conflict = post(&env.app, "/f/tok-1/submit", &conflict, &[], "", true).await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    assert!(conflict.body.contains("暂未开通") && !conflict.body.contains("改用「追加异常补充上报」"));
+    // 已收下的补充上报：收据、本机记录照常可看
+    let receipt = get(&env.app, &ok.location, "").await;
+    assert_eq!(receipt.status, StatusCode::OK);
+    assert!(receipt.body.contains("补报：主轴异响"));
+    let history = get(&env.app, "/f/tok-1/history", "").await;
+    assert!(history.body.contains("本班异常补充上报") && history.body.contains("补报：主轴异响"));
+
+    // 再打开：入口回来（同一网络出口短时间操作多了会先要滑块，补报全链路已在上面和「无凭证终端只能补充上报」用例里测过）
+    reapply(&env, "2026-12-11T10:00:00+08:00", |p| p.abnormal_report_enabled = ConfigAbnormalReport::Whole(true));
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert!(other.body.contains("id=\"supplement-form\""));
+}
+
+#[tokio::test]
+async fn 工单21_老版本配置包没有开关键_补充上报按关() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    submit_full(&env, "", "0.5", &[], true).await;
+    // #21 之前的主系统发出的配置包没有这两个键：解析为空标签清单 + 开关关
+    let mut value = serde_json::to_value(sample_config("2026-12-11T09:00:00+08:00")).expect("转 JSON");
+    let object = value.as_object_mut().expect("对象");
+    object.remove("fault_tags");
+    object.remove("abnormal_report_enabled");
+    let payload: ConfigPayload = serde_json::from_value(value).expect("老格式也能解析");
+    let mut connection = env.config.connect().expect("连库");
+    assert!(apply_config(&mut connection, &payload).expect("导入"));
+    let page = get(&env.app, "/f/tok-1/supplement", "").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    let fill = get(&env.app, "/f/tok-1", "").await;
+    assert!(fill.body.contains("暂未开通"));
+}
+
+#[tokio::test]
+async fn 工单35_补充上报开关按事业部_开的事业部有入口_关的隐藏且直接访问拦下() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    submit_full(&env, "", "0.5", &[], true).await;
+    let open_id = hidden(&get(&env.app, "/f/tok-1", "").await.body, "open_id");
+    let switches = |pairs: &[(&str, bool)]| {
+        ConfigAbnormalReport::ByDivision(pairs.iter().map(|(d, e)| ConfigDivisionSwitch { division: (*d).into(), enabled: *e }).collect())
+    };
+    // 新主系统发来按事业部的清单：本设备（精密加工）关、重型装配开 → 本设备入口隐藏、直接访问 403
+    reapply(&env, "2026-12-11T09:00:00+08:00", |p| p.abnormal_report_enabled = switches(&[("精密加工事业部", false), ("重型装配事业部", true)]));
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert!(!other.body.contains("id=\"supplement-form\"") && other.body.contains("暂未开通「异常补充上报」"));
+    let page = get(&env.app, "/f/tok-1/supplement", "").await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    assert!(page.body.contains("暂未开通「异常补充上报」"));
+    let fields = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("signer", "赵六"),
+        ("abnormal_11", "1"),
+        ("note_11", "补报：主轴异响"),
+    ];
+    let refused = post(&env.app, "/f/tok-1/supplement", &fields, &[], "", true).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE record_kind='supplement'"), 0);
+    // 清单里没有本事业部（新事业部）= 关
+    reapply(&env, "2026-12-11T10:00:00+08:00", |p| p.abnormal_report_enabled = switches(&[("重型装配事业部", true)]));
+    assert_eq!(get(&env.app, "/f/tok-1/supplement", "").await.status, StatusCode::FORBIDDEN);
+    // 同一份清单，设备划到开着的事业部：入口出现
+    reapply(&env, "2026-12-11T11:00:00+08:00", |p| {
+        p.abnormal_report_enabled = switches(&[("精密加工事业部", false), ("重型装配事业部", true)]);
+        p.devices[0].division = "重型装配事业部".into();
+    });
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert!(other.body.contains("id=\"supplement-form\""), "开着的事业部有补充上报入口");
+    // 本事业部打开：入口出现
+    reapply(&env, "2026-12-11T12:00:00+08:00", |p| p.abnormal_report_enabled = switches(&[("精密加工事业部", true)]));
+    let other = get(&env.app, "/f/tok-1", "").await;
+    assert!(other.body.contains("id=\"supplement-form\""));
+}
+
+// ------------------------------------------------------------------ #62 手机端防错
+
+/// 填表字段（#62 用例共用）：11 项的结论与说明可变，其余固定。
+fn retry_fields<'a>(open_id: &'a str, submit_id: &'a str, status_11: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut fields = vec![
+        ("open_id", open_id),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("submit_id", submit_id),
+        ("signer", "张三"),
+        ("status_11", status_11),
+        ("value_12", "0.5"),
+        ("status_13", "normal"),
+    ];
+    fields.extend_from_slice(extra);
+    fields
+}
+
+#[tokio::test]
+async fn t62_1_回执丢了又改过内容再重试_不冒充成功_确认后按修改入库() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let page = get(&env.app, "/f/tok-1", "").await;
+    let open_id = hidden(&page.body, "open_id");
+    let first = retry_fields(&open_id, "page-0001-abcd", "normal", &[]);
+    let lost = post(&env.app, "/f/tok-1/submit", &first, &[("plate_file", plate())], "", true).await;
+    assert!(lost.body.contains("\"ok\":true"), "{}", lost.body);
+
+    // 操作者没看到回执，把第 11 项改成异常再点重试：编号没变、内容变了
+    let changed = retry_fields(&open_id, "page-0001-abcd", "abnormal", &[("note_11", "主轴异响")]);
+    let answer = post(&env.app, "/f/tok-1/submit", &changed, &[("plate_file", plate())], "", true).await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    let body: serde_json::Value = serde_json::from_str(&answer.body).expect("JSON");
+    assert_eq!((body["ok"].as_bool(), body["content_changed"].as_bool(), body["confirm_modify"].as_bool()), (Some(false), Some(true), Some(true)));
+    assert!(body["problem"].as_str().unwrap().contains("改过的内容还没有保存"));
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records"), 1, "没确认之前不落库");
+    let cookie = answer.cookie();
+    assert!(cookie.contains("edit_2026-12-21_early="), "补发修改凭证，否则接下来改不了");
+
+    // 页面换新编号、按修改提交：没填原因拦下；填了才存成第 2 版，异响进打包任务
+    let confirm = retry_fields(&open_id, "page-0002-abcd", "abnormal", &[("note_11", "主轴异响"), ("confirm_modify", "1")]);
+    let no_reason = post(&env.app, "/f/tok-1/submit", &confirm, &[("plate_file", plate())], &cookie, true).await;
+    assert!(no_reason.body.contains("请填写修改原因"), "{}", no_reason.body);
+    let mut with_reason = confirm.clone();
+    with_reason.push(("edit_reason", "漏听了异响"));
+    let saved = post(&env.app, "/f/tok-1/submit", &with_reason, &[("plate_file", plate())], &cookie, true).await;
+    assert!(saved.body.contains("\"ok\":true"), "{}", saved.body);
+    assert_eq!(count(&env, "SELECT MAX(version) FROM records WHERE record_kind='submission'"), 2);
+    let task: String =
+        env.config.connect().expect("连库").query_row("SELECT payload_json FROM task_queue ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).expect("查");
+    assert!(task.contains("主轴异响") && task.contains("漏听了异响"));
+}
+
+#[tokio::test]
+async fn t62_1_只换一张照片也算改过内容_没存摘要的老记录按原口径() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    let page = get(&env.app, "/f/tok-1", "").await;
+    let open_id = hidden(&page.body, "open_id");
+    let fields = retry_fields(&open_id, "page-0001-abcd", "normal", &[]);
+    let first = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", plate())], "", true).await;
+    assert!(first.body.contains("\"ok\":true"));
+    let other_photo = ei_core::photo::sample_jpeg(77, None);
+    let answer = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", other_photo.clone())], "", true).await;
+    assert!(answer.body.contains("\"content_changed\":true"), "{}", answer.body);
+    // 升级前收下的记录没有内容摘要：照旧给收据
+    env.config.connect().expect("连库").execute("UPDATE records SET content_digest=NULL", []).expect("清摘要");
+    let answer = post(&env.app, "/f/tok-1/submit", &fields, &[("plate_file", other_photo)], "", true).await;
+    assert!(answer.body.contains("\"ok\":true"), "{}", answer.body);
+}
+
+#[tokio::test]
+async fn t62_1_补充上报改过内容再重试_不冒充成功() {
+    let env = setup("2026-12-21T09:30:00+08:00");
+    submit_full(&env, "", "0.5", &[], true).await;
+    let page = get(&env.app, "/f/tok-1", "").await;
+    let open_id = hidden(&page.body, "open_id");
+    let base = [
+        ("open_id", open_id.as_str()),
+        ("biz_date", "2026-12-21"),
+        ("shift_key", "early"),
+        ("submit_id", "supp-0001-abcd"),
+        ("signer", "赵六"),
+        ("abnormal_11", "1"),
+    ];
+    let with_note = |note: &'static str| {
+        let mut fields = base.to_vec();
+        fields.push(("note_11", note));
+        fields
+    };
+    assert!(post(&env.app, "/f/tok-1/supplement", &with_note("异响"), &[], "", true).await.body.contains("\"ok\":true"));
+    assert!(post(&env.app, "/f/tok-1/supplement", &with_note("异响"), &[], "", true).await.body.contains("\"ok\":true"), "原样重发照旧幂等");
+    let changed = post(&env.app, "/f/tok-1/supplement", &with_note("异响、漏油"), &[], "", true).await;
+    assert_eq!(changed.status, StatusCode::CONFLICT);
+    assert!(changed.body.contains("\"content_changed\":true") && changed.body.contains("上一次补充上报其实已经收妥"), "{}", changed.body);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE record_kind='supplement'"), 1);
+}
+
+#[tokio::test]
+async fn t62_2_免检申报跨班提交_不落库并说明_重新确认才记到新的一班() {
+    let env = setup("2026-12-21T16:28:00+08:00");
+    let page = get(&env.app, "/f/tok-1/exception", "").await.body;
+    assert_eq!((hidden(&page, "biz_date").as_str(), hidden(&page, "shift_key").as_str()), ("2026-12-21", "early"));
+    let declare = |page: &str| {
+        let form = format!(
+            "submit_id={}&biz_date={}&shift_key={}&reason=停机维修&declarer=王工",
+            hidden(page, "submit_id"),
+            hidden(page, "biz_date"),
+            hidden(page, "shift_key")
+        );
+        Request::post("/f/tok-1/exception").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(Body::from(form)).expect("请求")
+    };
+    *env.now.lock().expect("锁") = moment("2026-12-21T16:31:00+08:00");
+    let crossed = send(&env.app, declare(&page)).await;
+    assert_eq!(crossed.status, StatusCode::OK);
+    assert!(crossed.body.contains("这次没有提交") && crossed.body.contains("早班") && crossed.body.contains("中班"), "{}", crossed.body);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records"), 0, "跨班的不落库");
+    assert_eq!(hidden(&crossed.body, "shift_key"), "mid", "页面已换成现在这一班");
+    let confirmed = send(&env.app, declare(&crossed.body)).await;
+    assert_eq!(confirmed.status, StatusCode::SEE_OTHER);
+    assert_eq!(count(&env, "SELECT COUNT(*) FROM records WHERE shift_key='mid' AND record_kind='exception'"), 1);
+}

@@ -1,0 +1,283 @@
+#!/bin/sh
+# 点检系统应用的安装、发版与回退（工单 #66 ⑤）：Debian/Ubuntu + systemd，用 root 运行。说明与现场待填清单见 docs/deploy.md。
+#
+#   equip-deploy setup main|collector                    首次安装：建账号、目录、开机自启的服务、日志上限、设置样板（可重复执行，不覆盖已填的设置）
+#   equip-deploy check main|collector                    查设置里还有哪些「待填」
+#   equip-deploy release main|collector <程序文件> <版本号>   发版：备份 → 停 → 建表 → 换程序 → 起 → 查健康
+#   equip-deploy rollback main|collector [--with-data]   退回上一版；两版表结构不同时要带 --with-data，会把数据一起恢复到升级前
+#   equip-deploy status main|collector                   现在是哪一版、服务在不在跑
+#   equip-deploy run main|collector <子命令…>              用正式环境的设置跑一条 equip-inspection 命令（如 run main main identity list）
+#
+# main 装在内网主系统机器上，collector 装在外网采集端机器上；两边各装各的，外网机器上不放主系统的设置与口令。
+# 数据库（PostgreSQL）不归它管：先按 docs/postgres-ops.md 装好。
+set -eu
+
+APP_USER=equip
+LOG_NAMESPACE=equip   # 与各服务单元里的 LogNamespace 一致
+OPT=/opt/equip-inspection
+ETC=/etc/equip-inspection
+VAR=/var/lib/equip-inspection
+UNITS=/etc/systemd/system
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+die() { echo "equip-deploy：$*" >&2; exit 1; }
+say() { echo "== $*"; }
+usage() { sed -n '4,9s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+
+[ $# -ge 2 ] || usage
+command="$1"; role="$2"; shift 2
+case "$role" in
+    main) units="equip-main-web equip-main-worker equip-main-backup"; env_files="main.env main-backup.env" ;;
+    collector) units="equip-collector-web equip-collector-worker"; env_files="collector.env" ;;
+    *) usage ;;
+esac
+[ "$(id -u)" = 0 ] || die "要用 root 运行"
+releases="$OPT/$role/releases"
+current="$OPT/$role/current"
+
+# 读设置文件：一行一个「名字=值」，值照原样取（与 systemd 的 EnvironmentFile 同一份文件），不当脚本执行
+load_env() {
+    for file in $env_files; do
+        [ -f "$ETC/$file" ] || die "没有 $ETC/$file，先跑 equip-deploy setup $role"
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in ''|'#'*) continue ;; esac
+            export "${line%%=*}=${line#*=}"
+        done < "$ETC/$file"
+    done
+}
+
+# 列出还没填的项；全填了返回 0
+unfilled() {
+    found=1
+    for file in $env_files; do
+        [ -f "$ETC/$file" ] || die "没有 $ETC/$file，先跑 equip-deploy setup $role"
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                '#'*) ;;
+                *待填*) echo "  $ETC/$file：${line%%=*} 还没填" >&2; found=0 ;;
+            esac
+        done < "$ETC/$file"
+    done
+    [ "$found" = 1 ]
+}
+
+# 以应用账号跑某一版的程序（先 load_env）
+as_app() { runuser -u "$APP_USER" -- "$@"; }
+schema_of() { "$1" schema-version "$role" 2>/dev/null || echo 不知道; }
+info() { sed -n "s/^$2=//p" "$1/release.env" 2>/dev/null | tail -n 1; }
+
+health_url() {
+    if [ "$role" = main ]; then bind="${MAIN_BIND:-127.0.0.1:5002}"; else bind="${COLLECTOR_BIND:-0.0.0.0:5001}"; fi
+    host="${bind%:*}"
+    case "$host" in 0.0.0.0|'[::]'|'') host=127.0.0.1 ;; esac
+    echo "http://$host:${bind##*:}/healthz"
+}
+
+start_and_check() {
+    # shellcheck disable=SC2086  # 服务名里没有空格，要按空格拆开
+    systemctl enable $units >/dev/null 2>&1
+    # shellcheck disable=SC2086
+    systemctl restart $units
+    url=$(health_url)
+    tries=0
+    until "$current/equip-inspection" healthcheck "$url" >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 60 ] || { failed="网页 $url 一分钟内没有应答"; return 1; }
+        sleep 1
+    done
+    # 后台一起来就崩的，几秒内看得出来
+    sleep 5
+    for unit in $units; do
+        systemctl is-active --quiet "$unit" || { failed="$unit 没跑起来"; return 1; }
+    done
+}
+
+show_logs() {
+    for unit in $units; do
+        echo "--- $unit 最近的日志" >&2
+        journalctl --namespace=equip -u "$unit" -n 15 --no-pager >&2 2>/dev/null || true
+    done
+}
+
+switch_to() { # 换「现行版」指向：先建新链接再改名，任何时刻都有一个完整的现行版
+    ln -sfn "releases/$1" "$OPT/$role/current.new"
+    mv -T "$OPT/$role/current.new" "$current"
+}
+
+current_version() { [ -L "$current" ] && basename "$(readlink "$current")" || true; }
+
+setup() {
+    [ -d /run/systemd/system ] || die "这台机器没有用 systemd，本脚本用不了"
+    [ -d "$HERE/systemd" ] && [ -d "$HERE/env" ] || die "setup 要在发版包的 deploy/app 目录里跑（旁边要有 systemd、env 两个目录）"
+    say "应用账号 $APP_USER（不能登录，不进 sudo、docker 组）"
+    id "$APP_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$VAR" --no-create-home --shell /usr/sbin/nologin "$APP_USER"
+    say "目录"
+    install -d -o root -g root -m 755 "$OPT" "$OPT/$role" "$releases"
+    install -d -o root -g root -m 700 "$ETC"
+    install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$VAR" "$VAR/ferry"
+    if [ "$role" = main ]; then
+        install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$VAR/main"
+        install -d -o "$APP_USER" -g "$APP_USER" -m 770 "$VAR/ferry/inbox" "$VAR/ferry/config-outbox"
+    else
+        install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$VAR/collector"
+        install -d -o "$APP_USER" -g "$APP_USER" -m 770 "$VAR/ferry/outbox" "$VAR/ferry/config-inbox"
+    fi
+    say "设置（$ETC，只有 root 能读）"
+    for file in $env_files; do
+        if [ -f "$ETC/$file" ]; then
+            echo "$file 已有，保留不动"
+        else
+            install -o root -g root -m 600 "$HERE/env/$file.example" "$ETC/$file"
+            echo "$file 已放好样板"
+        fi
+    done
+    say "日志上限"
+    # 目标文件名是 systemd 的规定：journald@ + 日志分区名（equip）+ .conf
+    journal_conf="/etc/systemd/journald@${LOG_NAMESPACE}.conf"
+    if [ -f "$journal_conf" ]; then
+        echo "日志上限配置已有，保留不动"
+    else
+        install -o root -g root -m 644 "$HERE/journald-equip.conf" "$journal_conf"
+    fi
+    say "服务（开机自启、崩了自动拉起）"
+    for unit in $units; do install -o root -g root -m 644 "$HERE/systemd/$unit.service" "$UNITS/$unit.service"; done
+    systemctl daemon-reload
+    install -o root -g root -m 755 "$HERE/equip-deploy" /usr/local/sbin/equip-deploy   # 以后发版、回退直接敲 equip-deploy
+    if unfilled; then
+        echo "设置都填好了。下一步：发版（release $role <程序文件> <版本号>）"
+    else
+        echo "上面这些是现场信息，填进去再发版；填完用 check $role 复查。"
+    fi
+}
+
+release() {
+    [ $# = 2 ] || usage
+    program="$1"; version="$2"
+    case "$version" in *[!A-Za-z0-9._-]*|''|.*) die "版本号只用字母、数字、点、横线、下划线" ;; esac
+    [ -f "$program" ] || die "找不到程序文件 $program"
+    unfilled || die "设置还没填完，没有发版"
+    load_env
+    old=$(current_version)
+    [ "$old" != "$version" ] || die "现在跑的就是 $version；重装同一版请换个版本号（如 $version-1）"
+    say "放好新版 $version"
+    target="$releases/$version"
+    if [ -f "$target/equip-inspection" ] && ! cmp -s "$program" "$target/equip-inspection"; then
+        die "$target 里已有同版本号、内容不同的程序，请换个版本号"
+    fi
+    install -d -o root -g root -m 755 "$target"
+    install -o root -g root -m 755 "$program" "$target/equip-inspection"
+    new_schema=$(schema_of "$target/equip-inspection")
+    [ "$new_schema" != 不知道 ] || die "$program 跑不起来，或不是点检系统的程序（这台机器的系统版本可能太旧）"
+    if [ "$role" = main ]; then backup_dir="$MAIN_BACKUP_DIR"; else backup_dir="$COLLECTOR_BACKUP_DIR"; fi
+    [ -d "$backup_dir" ] || install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$backup_dir"
+
+    backup_id=
+    if [ -n "$old" ]; then
+        say "升级前备份（现在跑的是 $old）"
+        if [ "$role" = main ]; then
+            output=$(as_app "$current/equip-inspection" main backup run) || { echo "$output" >&2; die "备份没做成，没有升级，系统照常在跑"; }
+            backup_id=$(printf '%s\n' "$output" | sed -n 's/^备份 \([^ ]*\) 完成.*/\1/p')
+        else
+            # 用新版程序备旧版的库：备份只读、不升级旧库（#58）
+            output=$(as_app "$target/equip-inspection" collector backup run) || { echo "$output" >&2; die "备份没做成，没有升级，系统照常在跑"; }
+            backup_id=$(printf '%s\n' "$output" | sed -n 's/^采集端库已备份：\([^（]*\)（.*/\1/p')
+        fi
+        [ -n "$backup_id" ] || die "备份做了但认不出备份编号，没有升级：$output"
+        echo "升级前备份：$backup_id"
+        say "停服务"
+        # shellcheck disable=SC2086
+        systemctl stop $units
+    fi
+    if [ "$role" = main ]; then
+        say "建表（迁移账号）"
+        if ! as_app "$target/equip-inspection" main pg migrate; then
+            # 每一版表结构各是一个事务：一版都没升上去时旧版照样能跑，马上起回来
+            if [ -n "$old" ] && as_app "$current/equip-inspection" main pg check >/dev/null 2>&1; then
+                # shellcheck disable=SC2086
+                systemctl start $units
+                die "建表没做成，已起回 $old，系统照常在跑"
+            fi
+            die "建表做了一半，旧版起不来了。查明原因后重跑 release；要退回去就把数据恢复到升级前：equip-deploy run main main backup restore $backup_id --yes，再 systemctl start $units"
+        fi
+    fi
+    cat > "$target/release.env" <<INFO
+VERSION=$version
+SCHEMA=$new_schema
+PREVIOUS=$old
+PREVIOUS_SCHEMA=$([ -z "$old" ] || schema_of "$current/equip-inspection")
+BACKUP_BEFORE=$backup_id
+RELEASED_AT=$(date '+%Y-%m-%d %H:%M:%S')
+INFO
+    switch_to "$version"
+    say "起服务、查健康"
+    if ! start_and_check; then
+        show_logs
+        [ -z "$old" ] || echo "要退回上一版 $old：equip-deploy rollback $role$([ "$(info "$target" PREVIOUS_SCHEMA)" = "$new_schema" ] || echo ' --with-data')" >&2
+        die "新版 $version 没起好：$failed"
+    fi
+    echo "已换到 $version（表结构第 $new_schema 版），服务都在跑。"
+    [ -n "$old" ] || [ "$role" != main ] || echo "首次安装：给第一个管理员建账号映射 → equip-deploy run main main identity set <用户名> --role 管理员"
+}
+
+rollback() {
+    with_data=no
+    [ "${1:-}" != --with-data ] || with_data=yes
+    now=$(current_version)
+    [ -n "$now" ] || die "还没发过版"
+    previous=$(info "$current" PREVIOUS)
+    backup_id=$(info "$current" BACKUP_BEFORE)
+    [ -n "$previous" ] && [ -x "$releases/$previous/equip-inspection" ] || die "$now 之前没有可退的版本"
+    same=no
+    [ "$(info "$current" PREVIOUS_SCHEMA)" != "$(info "$current" SCHEMA)" ] || same=yes
+    if [ "$same" = no ] && [ "$with_data" = no ]; then
+        cat >&2 <<TEXT
+$now 改过表结构，旧版 $previous 不认得现在的库，只换程序会起不来。要退就得把数据一起恢复到升级前的备份 $backup_id：
+TEXT
+        if [ "$role" = main ]; then
+            echo "  升级以后手机上报的点检会从摆渡包里自动补回来；升级以后在后台网页上做的操作（复核、更正、改设备等）会丢，要重做。" >&2
+        else
+            echo "  升级以后收下、还没送进内网的点检会丢。先到采集端运维页看打包队列清空、摆渡都取走了再退。主系统退不退不用跟着采集端走。" >&2
+        fi
+        die "确认要这样退，请加 --with-data 再跑一次（现在什么都没动）"
+    fi
+    load_env
+    say "停服务"
+    # shellcheck disable=SC2086
+    systemctl stop $units
+    if [ "$same" = no ]; then
+        say "把数据恢复到升级前的备份 $backup_id"
+        if [ "$role" = main ]; then
+            # 用旧版程序恢复：写回以后表结构停在旧版认得的那一版
+            as_app "$releases/$previous/equip-inspection" main backup restore "$backup_id" --yes || die "恢复没做成，服务停着。看上面的原因；主库没写回时可以 systemctl start $units 起回 $now"
+        else
+            as_app "$current/equip-inspection" collector backup restore "$backup_id" --yes || die "恢复没做成，服务停着。看上面的原因，修好再跑一次"
+        fi
+    fi
+    switch_to "$previous"
+    say "起服务、查健康"
+    start_and_check || { show_logs; die "$previous 没起好：$failed"; }
+    echo "已退回 $previous。"
+}
+
+status() {
+    now=$(current_version)
+    if [ -z "$now" ]; then echo "$role 还没发过版"; return; fi
+    echo "$role 现行版：$now（$(info "$current" RELEASED_AT) 发的，表结构第 $(info "$current" SCHEMA) 版），上一版：$(info "$current" PREVIOUS)"
+    for unit in $units; do
+        echo "  $unit：$(systemctl is-active "$unit" 2>/dev/null || true)，开机自启 $(systemctl is-enabled "$unit" 2>/dev/null || true)，自动拉起过 $(systemctl show -p NRestarts --value "$unit" 2>/dev/null) 次"
+    done
+}
+
+exec 9> /run/lock/equip-deploy.lock
+case "$command" in
+    setup|release|rollback) flock -n 9 || die "另一个 equip-deploy 正在跑" ;;
+esac
+case "$command" in
+    setup) setup ;;
+    check) if unfilled; then echo "设置都填好了"; else exit 1; fi ;;
+    release) release "$@" ;;
+    rollback) rollback "$@" ;;
+    status) status ;;
+    run) [ -L "$current" ] || die "还没发过版"; [ $# -gt 0 ] || usage; load_env; as_app "$current/equip-inspection" "$@" ;;
+    *) usage ;;
+esac

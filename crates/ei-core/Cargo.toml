@@ -1,0 +1,35 @@
+[package]
+name = "ei-core"
+description = "设备点检双端共用的业务规则与基础设施（班次日历、点检项判定、摆渡包、任务队列、库迁移、照片证据）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+rand.workspace = true
+aes-gcm.workspace = true
+uuid.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# 磁盘余量（disk.rs）：各平台用系统接口
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
