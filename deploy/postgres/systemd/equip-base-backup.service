@@ -1,0 +1,15 @@
+# 数据库基础备份（工单 #66 ②）：由 setup-host.sh 装到 /etc/systemd/system，equip-base-backup.timer 每天拉起一次。
+# 手动做一次：systemctl start equip-base-backup；看结果：journalctl -u equip-base-backup、运维页「数据库健康」的「基础备份」。
+[Unit]
+Description=设备点检：数据库基础备份
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+# 端口、程序目录、备份目录、保留天数都在这个文件里（setup-host.sh 首次生成，之后不覆盖）
+EnvironmentFile=/etc/default/equip-base-backup
+ExecStart=/usr/local/lib/equip-postgres/base-backup.sh
+# 给业务让路：处理器低优先、读写盘排在后面
+Nice=10
+IOSchedulingClass=idle

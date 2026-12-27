@@ -1,0 +1,31 @@
+{# 数据库健康（#46）：主系统 PostgreSQL 巡检项，口径见 docs/postgres-ops.md「巡检清单」。监控账号连库，不碰业务数据。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>数据库健康</h2>
+{% if not report %}
+<p class="flash warn">未配置数据库监控连接：在主系统网页进程的环境变量里设 <code>MAIN_PG_MONITOR_URL</code>（监控账号 equip_monitor 的连接串，见运维文档「账号与口令」）后重启。</p>
+{% else %}
+<p>总体：<b class="{% if report.overall == 'bad' %}red{% elif report.overall == 'warn' %}orange{% else %}green{% endif %}">{{ report.overall_label }}</b>　检查时刻 {{ report.checked_at }}（刷新页面即重新检查）</p>
+<table><tr><th>项目</th><th>状态</th><th>现值</th><th>处置</th></tr>
+{% for i in report.items %}<tr><td>{{ i.name }}</td><td class="{% if i.level == 'bad' %}red{% elif i.level == 'warn' %}orange{% else %}green{% endif %}"><b>{{ i.level_label }}</b></td><td>{{ i.value }}</td><td class="muted">{{ i.hint }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+</div>
+{% if report %}
+{% if report.long_transactions %}<div class="card"><h3>超过 1 秒的事务</h3>
+<table><tr><th>进程号</th><th>连接名</th><th>账号</th><th>已开</th><th>状态</th><th>在等</th><th>语句</th></tr>
+{% for s in report.long_transactions %}<tr><td>{{ s.pid }}</td><td>{{ s.application }}</td><td>{{ s.user }}</td><td>{{ s.seconds | round(1) }} 秒</td><td>{{ s.state }}</td><td>{{ s.waiting_on }}</td><td class="muted"><code>{{ s.query }}</code></td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if report.lock_waits %}<div class="card"><h3>正在等锁</h3>
+<table><tr><th>进程号</th><th>连接名</th><th>已等</th><th>被这些进程挡住</th><th>语句</th></tr>
+{% for s in report.lock_waits %}<tr><td>{{ s.pid }}</td><td>{{ s.application }}</td><td>{{ s.seconds | round(1) }} 秒</td><td>{{ s.blocked_by | join("、") }}</td><td class="muted"><code>{{ s.query }}</code></td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if report.bloated_tables %}<div class="card"><h3>死行偏多的表</h3>
+<table style="width:auto"><tr><th>表</th><th>活行</th><th>死行</th><th>上次清理</th></tr>
+{% for t in report.bloated_tables %}<tr><td>{{ t.table }}</td><td>{{ t.live }}</td><td>{{ t.dead }}</td><td>{{ t.last_vacuum }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% if report.drift %}<div class="card"><h3>与配置基线不一致</h3>
+<table style="width:auto"><tr><th>设置</th><th>基线</th><th>实际</th></tr>
+{% for d in report.drift %}<tr><td><code>{{ d.name }}</code></td><td>{{ d.expected }}</td><td>{{ d.actual }}</td></tr>{% endfor %}
+</table></div>{% endif %}
+{% endif %}
+{% endblock %}

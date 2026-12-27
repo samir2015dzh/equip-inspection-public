@@ -1,0 +1,11 @@
+[package]
+name = "ei-pg"
+description = "带每连接预编译语句缓存的 PostgreSQL 同步客户端，对外名字与 postgres 库一致"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+driver = { package = "postgres", version = "0.19" }
+r2d2.workspace = true

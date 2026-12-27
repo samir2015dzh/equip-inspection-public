@@ -1,0 +1,7 @@
+{# 翻页条（工单 #67 ①，数据见 web/paging.rs）：总数、上一页/页码/下一页，页多时可直接跳页；地址里带着当前筛选。
+   用法：{% set pg = pager %}{% include "pager.html" %} #}
+<div class="pgr"><span class="muted">共 {{ pg.total }} {{ pg.unit }} · {{ pg.pages }} 页</span>
+{% if pg.pages > 1 %}<span class="nums">{% if pg.prev %}<a href="{{ pg.prev }}" rel="prev" aria-label="上一页">‹</a>{% endif %}
+{% for l in pg.links %}{% if l.gap %}<span class="muted">…</span>{% endif %}{% if l.on %}<b aria-current="page">{{ l.n }}</b>{% else %}<a href="{{ l.href }}" aria-label="第 {{ l.n }} 页">{{ l.n }}</a>{% endif %}{% endfor %}
+{% if pg.next %}<a href="{{ pg.next }}" rel="next" aria-label="下一页">›</a>{% endif %}</span>
+{% if pg.jump %}<form method="get" action="{{ pg.action }}">{% for h in pg.hidden %}<input type="hidden" name="{{ h.k }}" value="{{ h.v }}">{% endfor %}跳到 <input type="number" name="{{ pg.param }}" min="1" max="{{ pg.pages }}" required aria-label="跳到第几页"> 页 <button class="secondary">跳转</button></form>{% endif %}{% endif %}</div>

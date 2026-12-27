@@ -1,0 +1,28 @@
+{# 主系统管理端页面框架（内网，工单 #67 ③ 按设计稿 v7 落地）：左侧分组导航（电脑固定、可收起；手机收进「菜单」抽屉），
+   入口与权限见 web/nav.rs；样式、脚本、图标在 static/，单独缓存，页面只传正文。
+   摆渡链路中断红条所有账号都看得到（#8 第 4 条）；动作结果（flash）在动作发生的页面顶部当场呈现（需求文档常驻规则·易用性）。 #}
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0b3a7a">
+<title>{% block title %}设备点检主系统{% endblock %}</title>
+<link rel="stylesheet" href="{{ asset_css }}"><script src="{{ asset_js }}"></script></head><body>
+<input type="checkbox" id="nav" class="vh" aria-label="打开或关闭菜单">
+<div class="app"><div class="side"><nav aria-label="主导航"><div class="brand"><i></i><b>设备点检主系统</b></div>
+{% for g in nav %}<h4>{{ g.title }}</h4>
+{% for l in g["items"] %}<a href="{{ l.href }}"{% if l.on %} class="on" aria-current="page"{% endif %} title="{{ l.name }}"><svg class="i" aria-hidden="true"><use href="{{ asset_icons }}#{{ l.icon }}"/></svg><span class="lb">{{ l.name }}</span>{% if l.badge %}<span class="cnt">{{ l.badge }}</span>{% endif %}</a>
+{% endfor %}{% endfor %}<button type="button" class="fold" title="收起或展开侧栏"><svg class="i" aria-hidden="true"><use href="{{ asset_icons }}#list"/></svg><span class="lb">收起侧栏</span></button></nav></div>
+<label class="scrim" for="nav" aria-hidden="true"></label>
+<main><div class="bar"><label class="menu" for="nav"><svg class="i" aria-hidden="true"><use href="{{ asset_icons }}#list"/></svg>菜单</label>
+{% if link and link.state == 'ok' %}<span class="tag green">摆渡正常</span>{% endif %}
+<span class="who">{{ account.display_name or account.username }}<span class="sc">（{{ account.role }}·{{ scope_text }}）</span>　<a href="{{ logout_url }}">退出</a></span></div>
+{% if link and link.state == 'down' %}<div class="linkbar down">{{ link.text }}{% if can.view_ferry_log %} <a href="/imports">查看摆渡状态</a>{% endif %}</div>{% endif %}
+{% if link and link.skew_alarm %}<div class="linkbar skew">{{ link.skew_alarm }}</div>{% endif %}
+{% if link and link.web_alarm %}<div class="linkbar down">{{ link.web_alarm }}</div>{% endif %}
+{% if link and can.view_ferry_log %}{% for text in link.collector_alarms %}<div class="linkbar skew">{{ text }}</div>{% endfor %}{% endif %}
+{% for text in background_alarms %}<div class="linkbar down">{{ text }}。<a href="/queue">去队列页</a></div>{% endfor %}
+{% for text in backup_watch.alarms %}<div class="linkbar down" data-backup-alarm>{{ text }}。{% if can.manage_backup %}<a href="/backup">去备份与恢复</a>{% endif %}</div>{% endfor %}
+<div class="wrap">
+{% if flash %}<div class="flash {{ flash.kind }}" role="status">{{ flash.text }}</div>{% endif %}
+{% block body %}{% endblock %}
+{# 没办成时把刚才填的内容带回来，由 app.js 填回原表单（工单 #99）；脚本不可用时照旧要重填 #}
+{% if refill_json %}<script type="application/json" id="refill">{{ refill_json|safe }}</script>{% endif %}
+</div></main></div></body></html>

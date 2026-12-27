@@ -1,0 +1,9 @@
+{# 「已找回这台手机的修改权」提示（工单 #79③）：补充上报页的脚本凭本机草稿里的提交编号换回修改凭证后，转到收据页或改单页，
+   由落地页显示这句提示（补充上报页上那一句转眼就跳走了）。换到时脚本在 sessionStorage 里留一个记号（值 = 本班填表草稿的键），
+   落地页对上了才显示，显示一次就清掉；sessionStorage 用不了的浏览器只是看不到这句提示，凭证照样换到了。
+   需要变量 recovered_key（本页对应的填表草稿键：<令牌>:fill:<日期.班次>）、recovered_text（提示文字）。 #}
+<div class="ok" id="edit-recovered" data-key="{{ recovered_key }}" role="status" hidden><b>已找回你这台手机的修改权。</b>{{ recovered_text }}</div>
+<script>
+(function(){var box=document.getElementById('edit-recovered');
+  try{if(sessionStorage.getItem('edit_recovered')!==box.dataset.key)return;sessionStorage.removeItem('edit_recovered');box.hidden=false;}catch(ignored){}})();
+</script>

@@ -1,0 +1,146 @@
+{# 填表页与补充上报页共用的页面脚本。没有脚本时表单按普通方式提交（303 到收据页），功能不变，只是没有进度条与草稿。
+   ① 带进度条的提交（#2 范围 2）：只有服务器回「已收妥」才跳收据页显示提交成功；失败时照片和内容留在本页，点「重试提交」
+      原样再发一次；每个页面一个提交编号 submit_id，重发时服务器认出「已经收过」，不会生成重复版本；
+      上传中、或选了照片还没提交成功时，关页/返回弹出提醒（beforeunload）。
+      要先过滑块时（#9 第 1 条，服务器回 slider=true）弹出滑块（slider_widget.html），通过后自动重发这次提交，内容和照片都不用重填。
+      工单 #79③：提交编号必须是猜不到的随机数（服务器凭它认重发、也凭它给刷新后的本机换回修改凭证），生成办法见 newSubmitId；
+      每次发送时把「发出去的提交编号」记进草稿（sent_submit_id；带着这个编号发出去之后内容又动过的另记 changed_after_send）。
+      提交其实已收妥而响应丢了、操作者又刷新了页面时，补充上报页凭它换回本班修改凭证（supplement.html、web.rs 的 recover_edit）；
+      服务器确认收妥、清草稿时一并清掉。
+      工单 #71①：点提交、点重试时先过页面自己的提交前预检（页面登记了 window.submitPrecheck 才有，目前只有填表页，规则在 fill.html 页尾），
+      预检不过这次就不发请求——不显示进度条、提交编号不变；滑块通过后的自动重发不再预检（滑块弹层盖着页面，内容改不了）。
+      手里这张表对不上所选班次时（业务规格 第 5、6 条）：开着改单页过了迟交护栏，被切回还没人交过的当前班次，要拍铭牌而改单页没有拍照入口；
+      反过来首次填表页开着、这一班已经用本机交过了，要勾「确认按修改处理」而页面上没有这个框——照原样再点多少次都是同一句退回。
+      服务器随退回告诉页面这一班有没有记录（has_record），对不上就把按钮换成「打开这一班的点检表」，已填内容和照片随草稿带过去。
+   ② 本地草稿暂存（#9 第 3 条）：文字进 localStorage、照片进 IndexedDB；误关、刷新、杀进程后重扫同一个码自动恢复，
+      服务器确认收妥才清。服务器带着问题提示回来的页面（data-fresh=0）以服务器回填的内容为准，不用草稿覆盖。
+      #12 第 7 条：照片写进本机存储成功后在该上传项上发 draftsaved 事件，填表页据此当场提示「铭牌照已暂存本机」；
+      恢复出照片后在 document 上发 draftrestored，故障照缩略图据此重画。
+      #88 ⑥：打开页面时顺手清掉早就过去的班次留下的草稿（连照片），每台设备的都清。留 7 天，够回头翻找当班没交成的内容。
+   ③ 数值项实时飘红（#10 第 5 条）：判定口径与 ei_core::item_rules::value_out_of_range 一致（改口径须两处同步）——
+      有下限时 值<下限 或（值=下限且下限不含边界）超限；上限同理；不是数字不判。只提醒不拦截，提交后系统自动判异常。
+      飘红只看数值、不看选的是「正常」还是「异常」（工单 #79②）：操作者手选了「正常」再把值改到超限，照样当场提示会被判异常；
+      页面打开时（改单预填、出错回填、草稿恢复之后）也按现有数值刷一遍，刷新、重扫回来提示不丢。
+   签名记住上次姓名与最近 3 个姓名快捷切换在 base.html（#12 第 5 条）。
+   脚本里的说明一律写成模板注释，不随页面下发（每次扫码都要传一遍的字节能省则省，工单 #71②）。 #}
+<script>
+(function(){
+  var form=document.querySelector('form[data-async-submit]');if(!form)return;
+  var draftKey=form.dataset.draftKey,fresh=form.dataset.fresh==='1';
+  {#- ---- ③ 数值飘红 #}
+  function outOfRange(box){var text=box.value.trim();if(text==='')return false;var v=Number(text);if(isNaN(v))return false;
+    if(box.dataset.low!==undefined){var lo=Number(box.dataset.low),loIn=box.dataset.lowInclusive!=='0';if(v<lo||(v===lo&&!loIn))return true;}
+    if(box.dataset.high!==undefined){var hi=Number(box.dataset.high),hiIn=box.dataset.highInclusive!=='0';if(v>hi||(v===hi&&!hiIn))return true;}
+    return false;}
+  window.outOfRange=outOfRange;
+  function refreshRange(box){var holder=box.closest('.item'),alert=holder&&holder.querySelector('.range-alert'),bad=outOfRange(box);
+    box.classList.toggle('out-of-range',bad);if(alert){alert.hidden=!bad;alert.textContent=bad?('实测值 '+box.value.trim()+' 超出正常范围（'+box.dataset.rangeText+'），提交后将自动判为异常。请核对小数点是否填错。'):'';}return bad;}
+  form.querySelectorAll('input[data-range-check]').forEach(function(box){
+    if(box.dataset.low===undefined&&box.dataset.high===undefined)return;
+    box.addEventListener('input',function(){refreshRange(box);});
+    box.addEventListener('change',function(){if(!refreshRange(box))return;
+      if(!window.confirm('「'+box.dataset.itemName+'」实测值 '+box.value.trim()+' 超出正常范围\n标准：'+box.dataset.rangeText+'\n\n请核对小数点是否填错。\n确定＝数值无误、保留（提交后自动判异常）\n取消＝回去修改')){box.focus();}});
+  });
+  {#- ---- ② 草稿 #}
+  function textFields(){return [].slice.call(form.elements).filter(function(el){return el.name&&el.type!=='file'&&el.name!=='open_id'&&el.name!=='biz_date'&&el.name!=='shift_key';});}
+  {#- 工单 #79③：sentId 这张页面发出去过的提交编号（没发过是空的）；changedAfterSend 带着它发出去之后内容又动过 #}
+  {#- （动过就不敢说服务器存的就是眼前这份——取回凭证后去改单页核对，而不是直接给收据）。两样都随草稿存着，换了提交编号就作废 #}
+  var sentId='',changedAfterSend=false;
+  function saveText(){try{var data={};textFields().forEach(function(el){if(el.type==='radio'||el.type==='checkbox'){if(el.checked)data[el.name+'='+el.value]=1;}else data[el.name]=el.value;});
+    if(sentId&&sentId===data.submit_id){data.sent_submit_id=sentId;if(changedAfterSend)data.changed_after_send=1;}
+    localStorage.setItem('draft:'+draftKey,JSON.stringify(data));}catch(e){}}
+  function edited(){if(sentId)changedAfterSend=true;saveText();}
+  function idb(cb){if(!window.indexedDB)return;var r=indexedDB.open('ei-drafts',1);r.onupgradeneeded=function(){r.result.createObjectStore('files');};r.onsuccess=function(){cb(r.result);};}
+  function saved(el){try{el.dispatchEvent(new CustomEvent('draftsaved',{bubbles:true}));}catch(e){}}
+  function saveFiles(changed,key,done){idb(function(db){var files={};form.querySelectorAll('input[type=file]').forEach(function(el){if(el.files&&el.files[0])files[el.name]=el.files[0];});
+    try{var tx=db.transaction('files','readwrite');tx.objectStore('files').put(files,key||draftKey);tx.oncomplete=function(){if(changed)saved(changed);if(done)done();};}catch(e){}});}
+  function clearDraft(){try{localStorage.removeItem('draft:'+draftKey);}catch(e){}idb(function(db){try{db.transaction('files','readwrite').objectStore('files').delete(draftKey);}catch(e){}});}
+  {#- 草稿键以「业务日.班次」结尾。拿本页这一班的日期（服务器给的）比，不用手机时钟：手机日期调错了也不会把没交的草稿误删 #}
+  var DRAFT_KEEP_DAYS=7;
+  function shiftDay(key){var m=/:(\d{4})-(\d{2})-(\d{2})\.[a-z]+$/.exec(String(key));return m?Date.UTC(+m[1],m[2]-1,+m[3])/86400000:null;}
+  function expired(key){var here=shiftDay(draftKey),then=shiftDay(key);return here!==null&&then!==null&&here-then>DRAFT_KEEP_DAYS;}
+  try{Object.keys(localStorage).forEach(function(key){if(key.indexOf('draft:')===0&&expired(key))localStorage.removeItem(key);});}catch(e){}
+  idb(function(db){try{var store=db.transaction('files','readwrite').objectStore('files'),q=store.getAllKeys();
+    q.onsuccess=function(){q.result.forEach(function(key){if(expired(key))store.delete(key);});};}catch(e){}});
+  if(fresh){try{var stored=JSON.parse(localStorage.getItem('draft:'+draftKey)||'null');
+    if(stored){textFields().forEach(function(el){if(el.type==='radio'||el.type==='checkbox')el.checked=!!stored[el.name+'='+el.value];else if(stored[el.name]!==undefined)el.value=stored[el.name];
+        {#- 工单 #79②：升级前存下的草稿里没有「结论是系统自动判的」标记（auto_judged_<项>）——草稿里的结论说不清是谁选的， #}
+        {#- 一律当操作者选的（清掉服务端预填的标记），免得手选的「异常」在改数值时被自动改回「正常」 #}
+        else if(/^auto_judged_/.test(el.name))el.value='';});
+      var note=document.getElementById('draft-restored');if(note)note.hidden=false;}}catch(e){}
+    idb(function(db){try{var q=db.transaction('files').objectStore('files').get(draftKey);q.onsuccess=function(){var files=q.result;if(!files||!window.DataTransfer)return;
+      Object.keys(files).forEach(function(name){var el=form.querySelector('input[type=file][name="'+name+'"]');if(!el)return;var dt=new DataTransfer();dt.items.add(files[name]);el.files=dt.files;saved(el);});
+      try{document.dispatchEvent(new CustomEvent('draftrestored'));}catch(e){}};}catch(e){}});}
+  {#- 工单 #79②：草稿恢复（或服务端预填、回填）之后按现有数值把超限飘红刷一遍——只显示提示，不弹确认框 #}
+  form.querySelectorAll('input[data-range-check]').forEach(function(box){if(box.dataset.low!==undefined||box.dataset.high!==undefined)refreshRange(box);});
+  form.addEventListener('input',edited);form.addEventListener('change',function(e){edited();if(e.target.type==='file')saveFiles(e.target);});
+  {#- ---- ① 带进度条提交（#28④：超时与取消上传自救；#28⑥：收妥及 bfcache 返回刷新 submit_id） #}
+  if(!window.FormData||!window.XMLHttpRequest)return;
+  {#- 提交编号（工单 #79③）：优先 crypto.randomUUID（122 位随机，只在 HTTPS 页面上有）；没有就用 crypto.getRandomValues 取 16 字节 #}
+  {#- （128 位，HTTP 页面上也有）；两样都没有的老浏览器才退回时间戳加 Math.random——那种编号短、不是密码学随机数， #}
+  {#- 服务器照旧凭它认重发，但不拿它换修改凭证（web.rs 的 RECOVERY_SUBMIT_ID_MIN_CHARS） #}
+  var SUBMIT_ID_RANDOM_BYTES=16;
+  function newSubmitId(){var c=window.crypto;if(c&&c.randomUUID)return c.randomUUID();
+    if(c&&c.getRandomValues){var bytes=c.getRandomValues(new Uint8Array(SUBMIT_ID_RANDOM_BYTES));
+      return [].map.call(bytes,function(b){return (b<16?'0':'')+b.toString(16);}).join('');}
+    return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);}
+  if(!form.elements['submit_id'].value)form.elements['submit_id'].value=newSubmitId();
+  window.addEventListener('pageshow',function(e){if(e.persisted&&form.elements['submit_id']){form.elements['submit_id'].value=newSubmitId();}});
+  var box=document.getElementById('upload-box'),status=document.getElementById('upload-status'),bar=document.getElementById('upload-bar'),retry=document.getElementById('retry-button');
+  var cancelBtn=document.getElementById('cancel-upload-button');
+  if(!cancelBtn&&retry&&retry.parentNode){cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.id='cancel-upload-button';cancelBtn.className='secondary';cancelBtn.hidden=true;cancelBtn.textContent='取消上传';retry.parentNode.insertBefore(cancelBtn,retry.nextSibling);}
+  var uploading=false,unsent=false,activeXhr=null,reopen=null;
+  {#- #65：不限总时长，只看有没有在传——75 秒没有进展才算断（服务器 60 秒没收到字节会先回话）；传完后最多等服务器 130 秒 #}
+  var STALL_MS=75000,CONFIRM_MS=130000,stallTimer=null,stalled=false;
+  function watch(ms){clearTimeout(stallTimer);stallTimer=setTimeout(function(){stalled=true;if(activeXhr)activeXhr.abort();},ms);}
+  form.addEventListener('change',function(e){if(e.target.type==='file'&&e.target.files.length)unsent=true;});
+  window.addEventListener('beforeunload',function(e){if(uploading||unsent){e.preventDefault();e.returnValue='照片还没有提交成功，离开会丢失本页内容';return e.returnValue;}});
+  function show(css,text){box.hidden=false;status.className=css;status.textContent=text;box.scrollIntoView({block:'center'});}
+  function finishUpload(){clearTimeout(stallTimer);uploading=false;activeXhr=null;if(cancelBtn)cancelBtn.hidden=true;}
+  {#- #62①：上一次其实已收妥、之后又改过内容——换新的提交编号；同一班的由操作者点「按修改提交」确认（等同勾选确认框），可填修改原因 #}
+  function changedAfterReceived(body){form.elements['submit_id'].value=newSubmitId();
+    if(body.confirm_modify){var ok=document.createElement('input');ok.type='hidden';ok.name='confirm_modify';ok.value='1';
+      if(!form.querySelector('input[type=hidden][name=confirm_modify]'))box.appendChild(ok);
+      if(!form.elements['edit_reason']){var why=document.createElement('input');why.type='text';why.name='edit_reason';why.placeholder='修改原因（正常↔异常互改时必填）';box.insertBefore(why,retry);}
+      retry.textContent='按修改提交';}
+    show('error',body.problem);retry.hidden=false;}
+  {#- 换到这一班对的那张表：草稿改记到那一班名下（提交编号另起、「确认按修改处理」要重新勾），打开后自动恢复 #}
+  function changeForm(body){retry.textContent='打开这一班的点检表（已填内容带过去）';
+    reopen=function(){var key=draftKey.replace(/[^:]*$/,body.biz_date+'.'+body.shift_key),go=function(){unsent=false;window.location=body.reopen;};
+      saveText();try{var data=JSON.parse(localStorage.getItem('draft:'+draftKey)||'{}');
+        ['submit_id','sent_submit_id','changed_after_send','confirm_modify=1'].forEach(function(name){delete data[name];});
+        localStorage.setItem('draft:'+key,JSON.stringify(data));}catch(e){}
+      {#- 照片存不进本机（无痕模式等）也照样换过去，只是要重拍 #}
+      saveFiles(null,key,go);setTimeout(go,1500);};}
+  function send(){
+    {#- 工单 #79③：先把这次发出去的提交编号记进草稿——响应丢了、页面又被刷新时，这台手机凭它换回修改凭证 #}
+    var sending=form.elements['submit_id'].value;if(sentId!==sending){sentId=sending;changedAfterSend=false;}saveText();
+    var xhr=new XMLHttpRequest();activeXhr=xhr;uploading=true;retry.hidden=true;if(cancelBtn)cancelBtn.hidden=false;show('muted','正在上传…');bar.style.width='0';
+    xhr.open('POST',form.action);stalled=false;watch(STALL_MS);xhr.setRequestHeader('X-Submit-Mode','async');
+    xhr.upload.onprogress=function(e){watch(STALL_MS);if(e.lengthComputable){var p=Math.round(e.loaded*100/e.total);bar.style.width=p+'%';show('muted','正在上传 '+p+'%（照片较大时请耐心等待，不要关掉本页；网络慢时可能要几分钟，只要百分比在走就不用管）');}};
+    xhr.upload.onload=function(){watch(CONFIRM_MS);bar.style.width='100%';show('muted','已经传完，正在等服务器确认…');};
+    xhr.onload=function(){finishUpload();var body=null;try{body=JSON.parse(xhr.responseText);}catch(e){}
+      if(body&&body.ok){unsent=false;clearDraft();form.elements['submit_id'].value=newSubmitId();show('ok','✔ 服务器已收妥，正在打开收据…');window.location=body.receipt_url;return;}
+      if(body&&body.slider&&window.openSlider){
+        {#- 要先过滑块（#9）：这次没有提交，内容都还在；通过后自动重发 #}
+        show('warn',body.problem);
+        openSlider(send,function(){show('error','已取消验证，这次没有提交。照片和填写内容都还在本页，可以再点提交。');retry.hidden=false;});
+        return;}
+      if(body&&body.content_changed){changedAfterReceived(body);return;}
+      var problem=(body&&body.problem)||'服务器暂时没有响应（'+xhr.status+'），内容没有提交成功。';
+      if(body&&body.open_id){form.elements['open_id'].value=body.open_id;form.elements['biz_date'].value=body.biz_date;form.elements['shift_key'].value=body.shift_key;
+        var label=document.getElementById('belong-label');if(label)label.textContent='正在填写：'+body.shift_label;}
+      if(body&&body.reopen&&body.has_record!==!!form.querySelector('[name=confirm_modify]'))changeForm(body);
+      show('error',problem);if(!(body&&body.final))retry.hidden=false;};
+    xhr.onabort=function(){finishUpload();if(stalled){show('error','网络断了，内容没有提交成功。照片和填写内容仍在本页，换个信号好的地方再点「重试提交」。');retry.hidden=false;return;}
+      show('warn','已取消本次上传，内容没有提交。照片和填写内容仍在本页，可调整后再点「重试提交」。');retry.hidden=false;};
+    xhr.onerror=function(){finishUpload();show('error','网络中断，内容没有提交成功。照片和填写内容仍在本页，请点「重试提交」。');retry.hidden=false;};
+    xhr.send(new FormData(form));}
+  {#- 工单 #71①：发送前先过提交前预检。预检只是帮操作者少白传一趟，权威在服务端——预检脚本自己出了错就当它通过、照常发，绝不能卡住提交 #}
+  function precheckPasses(){try{return !window.submitPrecheck||window.submitPrecheck();}catch(ignored){return true;}}
+  function trySend(){if(reopen){reopen();return;}if(uploading||!precheckPasses())return;send();}
+  form.addEventListener('submit',function(e){e.preventDefault();trySend();});
+  retry.addEventListener('click',trySend);
+  if(cancelBtn)cancelBtn.addEventListener('click',function(){if(activeXhr)activeXhr.abort();});
+})();
+</script>

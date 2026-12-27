@@ -1,0 +1,28 @@
+{# 异常事件（业务规格 第 4 条）：不做维修闭环（维修走 ERP），只标出哪台设备、哪个点检项、从何时起、持续多久。
+   出现即开事件；后续点检该项仍异常则保持打开；恢复正常（或设备员确认恢复）即关闭；同日修好改回正常，事件不消失、时长照算。
+   ERP 维修单号选填（设备员补录，供部门去 ERP 对照核查）；异常清单可导出。
+   行内的存单号、确认恢复等动作带着当前筛选与页码，处理完停在原来那一页（#67 ①）；页内脚本在 static/app.js。
+   争议保留（#4 第 7 条，#20 三期）：标了的事件关联故障原图跳过到期轮换，解除满 30 天后再删。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>异常事件</h2>
+<div class="tabs"><a href="/events"{% if not only_open %} class="on"{% endif %}>全部</a><a href="/events?state=open"{% if only_open %} class="on"{% endif %}>只看进行中</a></div>
+{# #12 第 11 条：按 ERP 单号未填/已填、状态、持续超过 X 天筛选；导出沿用同一筛选（导出审计里写明筛选条件） #}
+<form method="get" action="/events" class="filt" id="event-filter">{% include "list_filter.html" %}
+<label>ERP 单号 <select name="erp">{% for o in erp_filters %}<option value="{{ o.value }}" {% if filter.erp == o.value %}selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+<label>状态 <select name="state">{% for o in state_filters %}<option value="{{ o.value }}" {% if filter.state == o.value %}selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></label>
+<label>持续超过 <input type="number" name="min_days" min="0" step="1" value="{% if filter.min_days %}{{ filter.min_days }}{% endif %}" style="width:70px" placeholder="0"> 天</label>
+<button>筛选</button> <a href="/events">清除筛选</a></form>
+<p class="muted">持续时长按自然时间连续计算，导出清单另列期间免检班次数。误报作废的事件留档但不计入统计与导出。</p>
+<p id="list">共 {{ pager.total }} 条（筛选：{{ filter_text }}）{% if default_period %}<span class="muted">没选日期：只列{{ default_period }}，要看更早的请在上面选日期</span>{% endif %}｜<a href="/events.xlsx{% if filter_query %}?{{ filter_query }}{% endif %}">按当前筛选导出异常清单（Excel，后台生成，完成后下载）</a>
+{% if can.maintain_abnormal_events %}<span class="muted">｜ERP 单号：在表格里直接填，<b>回车即存</b>（清空后回车＝删掉单号）</span>{% endif %}</p>
+<table class="stack"><tr><th>设备</th><th>事业部</th><th>点检项</th><th>开始</th><th>最近仍异常</th><th>持续</th><th>状态</th><th>ERP 维修单号</th>{% if can.maintain_abnormal_events %}<th>处理</th>{% endif %}</tr>
+{% for e in rows %}<tr><td><a href="/devices/{{ e.device_id }}">{{ e.code }}</a> {{ e.name }}</td><td>{{ e.division }}{% if e.team %}·{{ e.team }}{% endif %}</td><td>{{ e.item_name }}</td>
+<td><a href="/records/{{ e.opened_submission_id }}">{{ e.opened_at|t }}</a></td><td>{{ e.last_seen_at|t }}</td><td>{{ e.duration_text }}</td>
+<td class="{% if e.state == 'open' %}red{% else %}grey{% endif %}">{{ e.state_text }}{% if e.close_note %}<br><span class="muted">{{ e.close_note }}</span>{% endif %}{% if e.void_note %}<br><span class="muted">{{ e.void_note }}</span>{% endif %}</td>
+<td>{% if can.maintain_abnormal_events %}<form method="post" class="erp-form" action="/events/{{ e.id }}/erp{% if here %}?{{ here }}{% endif %}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="erp_order" value="{{ e.erp_order }}" placeholder="填单号后回车" size="12" maxlength="50" data-saved="{{ e.erp_order }}"> <button class="secondary">存</button><br><span class="muted erp-state"></span></form>{% else %}{{ e.erp_order }}{% endif %}</td>
+{% if can.maintain_abnormal_events %}<td>{% if e.state == 'open' %}<form method="post" action="/events/{{ e.id }}/close{% if here %}?{{ here }}{% endif %}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="note" placeholder="说明" size="8"> <button class="secondary">确认恢复</button></form>
+{% if e.void_state == 'pending' %}<form method="post" action="/events/{{ e.id }}/void{% if here %}?{{ here }}{% endif %}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input name="note" placeholder="说明" size="8"> <button class="danger">确认误报作废</button></form>{% endif %}{% endif %}
+<form method="post" action="/events/{{ e.id }}/dispute{% if here %}?{{ here }}{% endif %}"><input type="hidden" name="csrf_token" value="{{ csrf }}">{% if e.id in disputed %}<span class="red">争议保留中</span> <input type="hidden" name="hold" value="0"> <button class="secondary">解除争议保留</button>{% else %}<input type="hidden" name="hold" value="1"><input name="note" placeholder="保留原因" size="8"> <button class="secondary">争议保留</button>{% endif %}</form></td>{% endif %}</tr>
+{% else %}<tr><td colspan="9" class="muted">没有{% if filter_text != '不筛选' %}符合筛选条件的{% endif %}异常事件{% if default_period %}（没选日期，只查了{{ default_period }}）{% endif %}。</td></tr>{% endfor %}</table>
+{% set pg = pager %}{% include "pager.html" %}</div>
+{% endblock %}

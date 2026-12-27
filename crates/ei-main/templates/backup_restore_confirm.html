@@ -1,0 +1,15 @@
+{# 恢复二次确认（#7 第 4 条）：写明会发生什么（恢复前自动备份当前状态、恢复期间暂停其他页面、恢复后重放摆渡包），
+   以及哪些改动会回到备份点时的状态需要人工重做；须勾选知情并再输一遍备份编号才提交。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>恢复到备份点 <code>{{ run.id }}</code>（{{ run.started_at|t }}）</h2>
+<ol><li>恢复前系统先把<b>当前状态自动再备份一份</b>（备份失败就不恢复），误恢复可从那一份恢复回来。</li>
+<li>恢复期间主系统其他页面暂停，显示「正在恢复数据」，后台导入与照片处理暂停；完成后自动恢复服务。</li>
+<li>主库、照片指纹库与照片恢复成备份点时的样子；之后系统自动<b>重放</b>备份点之后经摆渡导入过的包（按记录编号去重，不会重复入账），把外网收单补回来，并给出对账。</li>
+<li class="red">备份点之后在主系统上直接做的改动（新建设备、作废标签、改模板、复核结论、身份映射等）<b>不在摆渡包里，会回到备份点时的状态，需人工核对后重做</b>。</li>
+{% if gap %}<li class="red">这个备份点早于已导入归档的最早一包（归档只保留 {{ archive_days }} 天）：备份点之后的一部分外网数据补不回来，对账里会列出。</li>{% endif %}
+<li>全过程留痕：谁、何时、恢复到哪个备份点、恢复前自动备份编号、重放对账。</li></ol>
+<form method="post" action="/backup/{{ run.id }}/restore"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<p><label><input type="checkbox" name="understood" value="1"> 我已了解上述后果</label></p>
+<p>确认：请再输一遍备份编号 <input name="confirm_id" size="34" autocomplete="off"></p>
+<button class="danger">确认恢复</button>　<a href="/backup">取消</a></form></div>
+{% endblock %}

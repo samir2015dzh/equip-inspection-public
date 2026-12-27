@@ -1,0 +1,20 @@
+[package]
+name = "ei-smoke"
+description = "设备点检端到端冒烟：从外部用 HTTP 驱动采集端与主系统，一键自验「填报→摆渡→导入→判定→矩阵可见」"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+reqwest.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+postgres.workspace = true
+uuid.workspace = true
+rust_xlsxwriter.workspace = true
+image.workspace = true
+rand.workspace = true
+ei-core = { path = "../ei-core" }

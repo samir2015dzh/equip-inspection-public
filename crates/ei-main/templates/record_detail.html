@@ -1,0 +1,32 @@
+{# 点检记录详情：逐项结果（带固化的标准、范围与判定依据，#10 第 2 条）、铭牌照与故障照（只给重新编码的工作副本；原图在只读归档区，只有 download_original_photos 权限的账号能以附件下载，#55）、
+   证据等级与事后校验标红（第 2 条：不拦提交）、本班版本链（第 5 条留痕）、本班异常补充上报（#9：单列，不改动原记录）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>点检记录 #{{ s.id }}：{{ s.code }} {{ s.name }}</h2>
+<p>{{ s.biz_date }} {{ s.shift_name }}｜{% if s.record_state == 'supplement' %}补充上报{% else %}第 {{ s.version }} 版（{{ s.state_name }}）{% endif %}｜签名：<b>{{ s.signer }}</b>
+{% if s.trial_run %}<span class="tag trial">临时试车点检</span>{% endif %}</p>
+<p>收到时间（服务器权威时间）：{{ s.received_at|t }}　时效：{{ s.timing_name }}　打开表单：{{ s.form_opened_at|t }}
+{% if s.discovered_at %}　实际发现时间：{{ s.discovered_at|t }}{% endif %}</p>
+{% if s.edit_reason %}<p>修改原因：{{ s.edit_reason }}</p>{% endif %}
+<p>归属：{{ s.division }}{% if s.team %}·{{ s.team }}{% endif %}　模板版本：v{{ s.template_version }}</p>
+<p>证据等级：<b class="{% if s.evidence == '待复核' %}red{% endif %}">{{ s.evidence }}</b>{% if s.plate_exif_at %}　照片 EXIF 拍摄时间：{{ s.plate_exif_at|t }}{% endif %}</p>
+{% if s.plate_hint %}<p class="orange">提示：{{ s.plate_hint }}</p>{% endif %}
+{% if plate %}<p>铭牌照{% if s.plate_inherited %}（沿用本班首次提交的照片）{% endif %}：<br><a href="/photos/{{ plate }}"><img src="/photos/{{ plate }}" style="max-width:260px;max-height:200px"></a>
+{% if can.download_original_photos %}<a href="/photos/{{ plate }}?original=1">下载原图</a> <span class="muted">（原件来自外网，请勿在办公电脑上随意打开，每次下载都留痕）</span>{% endif %}</p>{% endif %}</div>
+{% if flags %}<div class="card"><h3>事后校验标红</h3><table><tr><th>原因</th><th>风险</th><th>说明</th><th>复核</th></tr>
+{% for f in flags %}<tr><td class="red">{{ f.kind }}</td><td>{{ f.risk_name }}</td><td>{{ f.detail }}</td><td>{% if f.reviewed_at %}{{ f.reviewer }} {{ f.reviewed_at|t }}：{{ f.review_note }}{% else %}<a href="/flags">待复核</a>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+<div class="card"><h3>逐项结果</h3><table><tr><th>点检项</th><th>结果</th><th>数值</th><th>标准 / 正常范围</th><th>判定依据</th><th>备注</th><th>故障照</th></tr>
+{% for i in items %}<tr><td>{{ i.item_name }}</td><td class="{% if i.abnormal %}red{% else %}green{% endif %}">{{ i.status_name }}{% if i.misfiled %} <span class="tag">误填</span>{% endif %}</td>
+<td>{{ i.value }}{% if i.range_unit %} {{ i.range_unit }}{% endif %}</td><td>{{ i.standard }}{% if i.range_low is not none or i.range_high is not none %}<br><span class="muted">范围 {{ i.range_low if i.range_low is not none else '不限' }} ~ {{ i.range_high if i.range_high is not none else '不限' }}</span>{% endif %}</td>
+<td class="muted">{{ i.judge_basis }}</td><td>{{ i.note }}</td>
+<td>{% for p in i.fault_photos %}<a href="/photos/{{ p }}">照片{{ loop.index }}</a> {% if can.download_original_photos %}<a href="/photos/{{ p }}?original=1" class="muted">下载原图</a>{% endif %} {% endfor %}</td></tr>{% endfor %}</table></div>
+{% if hour_entries %}<div class="card" id="hour-entries"><h3>下班前补填的工时</h3><table><tr><th>时间</th><th>填写人</th><th>运行时间（小时）</th><th>维修时间（小时）</th></tr>
+{% for e in hour_entries %}<tr><td>{{ e.received_at|t }}</td><td>{{ e.signer }}</td><td>{{ e.run or '没改' }}</td><td>{{ e.repair or '没改' }}</td></tr>{% endfor %}</table>
+<p class="muted">以后填的为准，报表按最后的数算；要改请用「后台更正」改点检项里的运行、维修时间，更正之后以更正的为准。</p></div>{% endif %}
+{% if versions|length > 1 %}<div class="card"><h3>本班修改历史（全部版本）</h3><table><tr><th>版本</th><th>签名</th><th>收到时间</th><th>时效</th><th>修改原因</th></tr>
+{% for v in versions %}<tr><td><a href="/records/{{ v.id }}">v{{ v.version }}</a> {{ v.state_name }}</td><td>{{ v.signer }}</td><td>{{ v.received_at|t }}</td><td>{{ v.timing_name }}</td><td>{{ v.edit_reason }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% if supplements %}<div class="card"><h3>本班异常补充上报</h3>
+{% for sup in supplements %}<p><b>{{ sup.signer }}</b> 于 {{ sup.received_at|t }} 补报{% if sup.discovered_at %}（实际发现 {{ sup.discovered_at|t }}）{% endif %}：</p>
+<ul>{% for i in sup.items %}<li>{{ i.item_name }}：{{ i.note }}{% for p in i.fault_photos %} <a href="/photos/{{ p }}">照片{{ loop.index }}</a>{% endfor %}</li>{% endfor %}</ul>{% endfor %}</div>{% endif %}
+{% include "record_audit_part.html" %}
+{% if can.post_close_revision and s.record_state == 'current' %}<div class="card"><a href="/records/{{ s.id }}/revise">期后修订单</a> <span class="muted">（点检月封账后修改原记录的唯一通道，#20 三期）</span></div>{% endif %}
+{% endblock %}

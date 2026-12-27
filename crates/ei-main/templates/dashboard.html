@@ -1,0 +1,31 @@
+{# 完成情况（首页，工单 #67 ② 按设计稿 v7）：几个总数、每个事业部一条、一台一格的方阵、只列要处理的并分页——几百台设备不平铺。
+   今日按「设备 × 班次」的状态（业务规格 第 6、7 条）；窗口关闭只提醒待补填，本班结束 + 迟交护栏 2 小时后才冻结判漏检；
+   摆渡未确认送达前显示「待摆渡确认」（#8 第 4 条）。看哪个班、哪个事业部写在网址里。 #}
+{% extends "base.html" %}{% block body %}
+{% if backup_alert %}<div class="flash error">数据备份已连续失败 {{ backup_alert.consecutive_failures }} 次（最近一次：{{ backup_alert.last_failure }}），请管理员到「备份与恢复」页处理。</div>{% endif %}
+<div class="kpis"><div class="kpi hot">今日待填（{{ shift_name }}）<b>{{ kpi.waiting }}</b></div><div class="kpi">按时率<b>{{ kpi.rate }}</b></div>
+<div class="kpi">漏检<b{% if kpi.missing %} class="red"{% endif %}>{{ kpi.missing }}</b></div><div class="kpi">逾期补填<b>{{ kpi.late }}</b></div></div>
+{% if todo %}{% include "workbench_cards.html" %}{% endif %}{# #20 三期：「一屏待办」（#12 第 9、10 条，工作台块） #}
+{% if backup_watch.lines %}<div class="card" data-backup-watch><h3>磁盘与备份</h3>{% for line in backup_watch.lines %}<span class="tag">{{ line[0] }}：{{ line[1] }}</span> {% endfor %}</div>{% endif %}
+<div class="card" id="board"><h2>今日完成情况（{{ today }}）</h2>
+<p class="muted">按「设备 × 班次」统计，不按人。点检归属按班次起始日（晚班 00:00 起的班归当日）。{% if division %}现在只看{{ division }}，<a href="{{ whole_href }}">回到全部</a>。{% endif %}</p>
+<p>{% for c in counts %}<span class="tag">{{ c.label }} {{ c.count }}</span> {% endfor %}</p>
+<div class="tabs">{% for s in shifts %}<a href="{{ s.href }}"{% if s.on %} class="on" aria-current="true"{% endif %}>{{ s.name }} {{ s.span }}</a>{% endfor %}</div>
+{% if bars %}<h3>各事业部（{{ shift_name }}）</h3>
+<div class="dvs">{% for b in bars %}<a href="{{ b.href }}"{% if b.on %} class="on"{% endif %}><span><b>{{ b.name }}</b><br><span class="muted">{{ b.count }} 台</span></span>
+<span class="sb" aria-hidden="true">{% for p in b.parts %}<i class="{{ p.c }}" style="width:{{ p.w }}%"></i>{% endfor %}</span>
+<span>{% if b.miss %}<b class="red">漏检 {{ b.miss }}</b> · {% endif %}{% if b.pend %}<span class="orange">未按时 {{ b.pend }}</span> · {% endif %}已检 {{ b.ok }}{% if b.due %} · 没到点 {{ b.due }}{% endif %}</span></a>{% endfor %}</div>
+<details class="fold-sm" data-keep-open="{{ 1 if division else 0 }}" open><summary>设备方阵（一格一台，点开看设备）</summary>
+{% if squares %}<div class="lgs">{% for l in legend %}<span><i class="mc {{ l.c }}"></i> {{ l.name }}</span>{% endfor %}</div>
+<div class="mxg">{% for g in squares %}<div>{{ g.division }}</div><div class="mx">{% for c in g.cells %}<a class="mc {{ c.c }}" href="/devices/{{ c.id }}" title="{{ c.t }}"></a>{% endfor %}</div>{% endfor %}</div>
+{% else %}<p class="muted">一共 {{ square_count }} 台，超过 {{ square_max }} 台一屏看不清：请先点上面的一个事业部。</p>{% endif %}</details>{% endif %}
+<h3 id="board-list">设备清单（{{ shift_name }}）</h3>
+<form method="get" action="/#board-list" class="filt"><input type="hidden" name="shift" value="{{ shift_key }}">{% if division %}<input type="hidden" name="division" value="{{ division }}">{% endif %}
+<label>看 <select name="state">{% for s in states %}<option value="{{ s.key }}"{% if s.on %} selected{% endif %}>{{ s.name }}</option>{% endfor %}</select></label>
+<label>设备 <input name="q" value="{{ keyword }}" size="12" placeholder="编号或名称"></label> <button>筛选</button></form>
+<table class="stack"><tr><th>设备编号</th><th>名称</th><th>事业部</th><th>班组</th>{% for s in shifts %}<th>{{ s.name }}</th>{% endfor %}</tr>
+{% for r in rows %}<tr><td><a href="/devices/{{ r.device.id }}">{{ r.device.code }}</a></td><td>{{ r.device.name }}</td><td>{{ r.device.division }}</td><td>{{ r.device.team }}</td>
+{% for c in r.cells %}<td class="{{ c.style }}">{{ c.label }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="7" class="muted">{% if not device_total %}当前账号范围内还没有设备。{% elif keyword %}没有符合条件的设备。{% else %}这个班没有要处理的设备。要看全部，把上面「看」改成「全部设备」。{% endif %}</td></tr>{% endfor %}</table>
+{% set pg = pager %}{% include "pager.html" %}</div>
+{% endblock %}

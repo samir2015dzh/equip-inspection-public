@@ -1,0 +1,33 @@
+{# 上传耗时分布（#20 三期第 5 块，#17 余项）：采集端每次提交（点检提交含铭牌照/故障照、异常补充上报）记一条请求体接收样本，
+   随心跳摆渡进来。这里看近期分布，代入 #13 普查第 3 条公式定性（方法见 docs/concurrency-audit.md「上传耗时现场定性方法」）。
+   接收时长 = 采集端从开始读请求体到读完；并发占用 = 该次接收期间采集端同时在接收请求体的请求数峰值（含自身）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>上传耗时分布</h2>
+<p>统计窗口：{% for d in window_days %}{% if d == days %}<b>近 {{ d }} 天</b>{% else %}<a href="/upload-stats?days={{ d }}">近 {{ d }} 天</a>{% endif %}　{% endfor %}
+<a href="/upload-stats.xlsx?days={{ days }}">导出明细（Excel）</a></p>
+<p class="muted">接收时长单位：秒。速率 = 请求体比特数 ÷ 接收时长，反映现场手机的实际上行速率。样本随采集端心跳（约 1 分钟一次）送到，最新的提交要过一两分钟才出现在这里。</p>
+<table style="width:auto"><tr><th>样本数</th><th>P50</th><th>P90</th><th>P99</th><th>最大</th><th>上行速率中位数（Mbit/s）</th><th>最大并发占用</th></tr>
+<tr><td><b>{{ stats.overall.samples }}</b></td><td>{{ stats.overall.p50 }}</td><td>{{ stats.overall.p90 }}</td><td>{{ stats.overall.p99 }}</td><td>{{ stats.overall.max }}</td><td>{{ stats.overall.uplink_mbps_p50 }}</td><td>{{ stats.peak_concurrent }}</td></tr></table>
+{% if not stats.overall.samples %}<p class="muted">近 {{ days }} 天还没有上传耗时样本（采集端还没有提交，或摆渡还没把样本送到）。</p>{% endif %}
+</div>
+<div class="card"><h3>按请求体体积分档</h3>
+<table style="width:auto"><tr><th>体积</th><th>样本数</th><th>占比</th><th>P50</th><th>P90</th><th>P99</th><th>最大</th><th>上行速率中位数（Mbit/s）</th></tr>
+{% for s in stats.by_size %}<tr><td>{{ s.label }}</td><td>{{ s.samples }}</td><td>{{ s.share }}</td><td>{{ s.p50 }}</td><td>{{ s.p90 }}</td><td>{{ s.p99 }}</td><td>{{ s.max }}</td><td>{{ s.uplink_mbps_p50 }}</td></tr>{% endfor %}
+</table></div>
+<div class="card"><h3>按并发占用分档</h3>
+<p class="muted">并发占用越高、接收时长明显变长，说明同时上传的手机在互相挤带宽（或采集端处理不过来）。</p>
+<table style="width:auto"><tr><th>同时在接收</th><th>样本数</th><th>占比</th><th>P50</th><th>P90</th><th>P99</th><th>最大</th></tr>
+{% for s in stats.by_concurrency %}<tr><td>{{ s.label }}</td><td>{{ s.samples }}</td><td>{{ s.share }}</td><td>{{ s.p50 }}</td><td>{{ s.p90 }}</td><td>{{ s.p99 }}</td><td>{{ s.max }}</td></tr>{% endfor %}
+</table></div>
+<div class="card"><h3>按小时（厂区时间）的峰值并发</h3>
+<p class="muted">窗口内各天同一钟点合在一起看；只列有样本的钟点。峰值到达率 = 最忙 10 分钟提交数 ÷ 600 秒。</p>
+<table style="width:auto"><tr><th>钟点</th><th>样本数</th><th>峰值并发</th><th>最忙 10 分钟提交数</th><th>峰值到达率（条/秒）</th><th>P90</th></tr>
+{% for h in stats.by_hour %}<tr><td>{{ h.hour }}</td><td>{{ h.samples }}</td><td>{{ h.peak_concurrent }}</td><td>{{ h.busiest_slot_samples }}</td><td>{{ h.peak_rate_per_second }}</td><td>{{ h.p90 }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有样本。</td></tr>{% endfor %}
+</table></div>
+<div class="card"><h3>按收妥结果</h3>
+<table style="width:auto"><tr><th>结果</th><th>样本数</th><th>占比</th><th>P50</th><th>P90</th><th>最大</th></tr>
+{% for s in stats.by_outcome %}<tr><td>{{ s.label }}</td><td>{{ s.samples }}</td><td>{{ s.share }}</td><td>{{ s.p50 }}</td><td>{{ s.p90 }}</td><td>{{ s.max }}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">没有样本。</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

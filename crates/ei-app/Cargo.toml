@@ -1,0 +1,29 @@
+[package]
+name = "ei-app"
+description = "设备点检单二进制入口 equip-inspection：按子命令以采集端/主系统/摆渡/种子等角色运行"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "equip-inspection"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rcgen.workspace = true
+ei-core = { path = "../ei-core" }
+ei-collector = { path = "../ei-collector" }
+ei-main = { path = "../ei-main" }
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+# 防拼接 SQL 的源码检查用（#90，只在测试里）：解析 Rust 源码；两个库本来就在依赖树里（serde 的派生宏在用）
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }

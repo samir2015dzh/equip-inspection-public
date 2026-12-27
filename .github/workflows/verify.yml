@@ -1,0 +1,350 @@
+# 自动验证（#33 补 clippy、cargo-audit 与 Node 24 Actions；工单 #73 调整各作业的分工、缓存与并发）。
+# 四个作业并行，全部成功才算通过。合并闸按这四个作业名认结果，作业名不许改：
+#   rust-tests-and-local-smoke：静态检查（cargo clippy，correctness/suspicious 零容忍）+ 依赖漏洞扫描（cargo audit）+ cargo test 全量。
+#     带一个 PostgreSQL 18 服务，PG 相关测试必须跑（EI_REQUIRE_PG=1，连不上就失败而不是跳过，#41）。
+#     作业名里的 local-smoke 是历史名字：本地冒烟与恢复演练已挪到 cutover-drill（工单 #73②），名字为合并闸保持不变。
+#   cutover-drill：全轮唯一在运行机上编发行版的作业，编好后一份程序依次跑三项——
+#     本地进程方式端到端冒烟（ei-smoke --local）→ 恢复演练（ei-smoke --restore-drill，#19）→
+#     数据库按时间点恢复演练（deploy/postgres/pitr/drill.sh，#44）。同样带一个 PostgreSQL 18 服务。
+#     作业名是历史名字：旧的 SQLite 版主系统与切换演练已删，名字为合并闸保持不变。
+#     发行版每轮只在运行机上编这一次（工单 #73②），测试作业只做检查与测试。
+#   compose-smoke：docker compose 起双端 + Authelia 网关，在 tester 容器里经网关跑同一个冒烟程序；
+#     由 main-migrate 一次性服务建表授权，再用应用账号核对库已是最新（#41）；核对 PostgreSQL 配置基线已生效、WAL 归档能落盘、
+#     监控账号巡检 main pg health 无异常（#46）、基础备份能做（#44）、备份车道独立进程在跑。镜像在容器里另编一遍发行版（基础镜像不同，不能与运行机上那份共用）。
+#   baremetal-postgres：在空的 Ubuntu 机器上按 docs/postgres-ops.md「裸机部署」装 PGDG 的 18 版 + deploy/postgres/setup-host.sh，
+#     再跑迁移、核对与巡检，并按 docs/deploy.md 装应用、发版、退回，含新版改过表结构时连数据一起退（#85）（文档里的步骤即本作业的步骤，文档改了这里跟着改）。
+# 本机（Windows 开发机）不装 Docker，Linux 与 compose 部分以本工作流的结果为准。
+#
+# 编译缓存（工单 #73①）：要编 Rust 的三个作业（rust-tests-and-local-smoke、cutover-drill、baremetal-postgres）各存各的缓存。
+#   键 = cargo-v1-<作业名>-<系统>-<架构>-rustc<编译器版本与提交号>-<Cargo.lock 的哈希>，各段的理由：
+#     作业名：三个作业编出的东西不同（测试作业是调试版 + 测试程序 + clippy 元数据，cutover-drill 是发行版，裸机作业只有调试版主程序）。
+#       原来测试作业与裸机作业共用一个键，先跑完的裸机作业占住键，测试作业那份一直存不上（同名缓存不能覆盖）。
+#     编译器版本：换了编译器，旧产物全部作废，留着只占地方。
+#     Cargo.lock 哈希：依赖变了要存新的一份（同名缓存不可覆盖，键不变就永远是第一次存的那份）。
+#     v1：编译参数改了（本文件的 CARGO_* 环境变量、Cargo.toml 的 profile 段）就手动加一——键还命中、里面却是旧参数编的产物，等于没缓存。
+#   回退前缀 = 上面的键去掉最后的 Cargo.lock 哈希：依赖只变了几个时先取同一作业、同一编译器最近的一份，只补编变了的。
+#     不跨编译器版本回退：取回来也用不上，还会把旧产物一代代带下去；编译器约六周升一次，正好借机从零重建、清掉累积的旧依赖产物。
+#   存之前删掉本工作区自己的产物、只留第三方依赖的（scripts/ci-prune-workspace-artifacts.sh，理由见该脚本开头）。
+#   缓存按分支隔离：导出分支读得到 main 上存的，读不到别的分支存的；所以依赖或编译器变了之后，要等合并后 main 上跑过一轮，其他分支才开始命中。
+name: verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 并发分组（工单 #73 小项）：同一分支再次触发时，取消还没跑完的上一次——同一个导出分支重推后，上一次对应的导出头已经作废，跑完也不作数。
+# 分组键按分支：每个待合并的改动各有一个导出分支，分支名不同，互不取消。
+# main 不参与取消也不排队：键里换成运行编号，每次运行单独一组。合并后 main 上那一次的结果是要留档的，
+# 连续合并两批时前一次不能被后一次顶掉（同组不取消的写法会让排队中的旧运行被新运行顶替，所以不用那种写法）。
+concurrency:
+  group: verify-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 关增量编译（工单 #73 小项）：CI 每轮都是全新检出，增量编译的中间文件下一轮用不上，只会拖慢编译、撑大缓存。只影响调试版（发行版本来就不开）。
+  CARGO_INCREMENTAL: "0"
+  # 调试版与测试程序的调试信息降到只留行号（工单 #73 小项）：崩溃回溯里仍有函数名、文件名与行号，只是不能在调试器里看变量；
+  # 编译与链接更快、产物更小。测试里没有依赖完整调试信息的断言（panic 信息里的文件与行号由编译器直接写进程序，不靠调试信息）。
+  # 发行版不受影响（发行版本来就不带调试信息）。
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  # 检查与测试：静态检查、依赖漏洞扫描、全量测试。不编发行版（发行版及用它跑的冒烟、演练都在 cutover-drill）。
+  rust-tests-and-local-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18   # 与正式口径同一大版本（#46）
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # 测试夹具用超级用户为每个测试建一个随机名的库和一对迁移/应用账号，测完删掉
+      EI_TEST_PG_URL: postgres://postgres:ci-only-password@127.0.0.1:5432/postgres
+      EI_REQUIRE_PG: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust 工具链版本（同时算出缓存键里的编译器版本）
+        id: toolchain
+        run: |
+          cargo --version && rustc --version && cargo clippy --version
+          # 版本号 + 提交号前 9 位，如 1.100.1-20ddd0171
+          echo "rustc=$(rustc -vV | sed -n 's/^release: //p')-$(rustc -vV | sed -n 's/^commit-hash: //p' | cut -c1-9)" >> "$GITHUB_OUTPUT"
+      - name: 编译缓存（调试版依赖 + clippy 元数据；键的组成见文件开头，工单 #73①）
+        id: cargo-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-rustc${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-rustc${{ steps.toolchain.outputs.rustc }}-
+      - name: 静态检查（cargo clippy：正确性与可疑逻辑零容忍，#33）
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness -D clippy::suspicious
+      - name: 安装依赖漏洞扫描工具（cargo-audit，#33）
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: 依赖漏洞扫描（cargo audit，#33）
+        run: cargo audit
+      - name: 编译全部测试程序（下一步两路同时跑，先在这里一次编好）
+        run: cargo test --workspace --locked --no-run
+      # 全量测试分两路同时跑（工单 #73③），两路合起来与一条 cargo test --workspace --locked 跑的用例完全相同，一条不少：
+      #   后台一路：只跑「规模验收_小规模」（--exact 精确到这一条）。这条用例单条要一两分钟（造规模数据 + 固定 20 秒并发负载），
+      #     原来按字母序排在主系统测试的后段才开始，别的用例都跑完了还要单等它几十秒；现在从一开始就跑，与其余用例重叠。
+      #   前台一路：其余全部用例（--exact --skip 精确排除上面那一条；不带 --exact 的 --skip 是子串匹配，以后新增名字相近的用例会被一起排除掉）。
+      # 两路都必须通过：任何一路失败本步骤即失败。另核对后台一路确实跑了且只跑了一条——用例改名或挪了模块时 --exact 会匹配不到，
+      # cargo 照样返回成功（跑了 0 条），不核对就成了「没跑也绿」。
+      - name: 单元与流程测试（cargo test 全量；「规模验收_小规模」与其余用例同时跑，工单 #73③）
+        env:
+          ACCEPTANCE_TEST: "tests_pg47::规模验收_小规模"
+        run: |
+          acceptance_log="$RUNNER_TEMP/acceptance-test.log"
+          cargo test --workspace --locked -- --exact "$ACCEPTANCE_TEST" > "$acceptance_log" 2>&1 &
+          acceptance_pid=$!
+          main_status=0
+          cargo test --workspace --locked -- --exact --skip "$ACCEPTANCE_TEST" || main_status=$?
+          acceptance_status=0
+          wait "$acceptance_pid" || acceptance_status=$?
+          echo "::group::后台一路（$ACCEPTANCE_TEST）的输出"
+          cat "$acceptance_log"
+          echo "::endgroup::"
+          acceptance_ran=$(grep -c '^test result: ok\. 1 passed; 0 failed' "$acceptance_log" || true)
+          echo "前台一路（其余全部用例）退出码 $main_status；后台一路退出码 $acceptance_status，跑过并通过的用例 $acceptance_ran 条（应为 1）"
+          if [ "$main_status" -ne 0 ] || [ "$acceptance_status" -ne 0 ] || [ "$acceptance_ran" -ne 1 ]; then
+            echo "::error::全量测试未通过：前台一路退出码 $main_status，后台一路（$ACCEPTANCE_TEST）退出码 $acceptance_status、跑过并通过 $acceptance_ran 条（应为 1）"
+            exit 1
+          fi
+      - name: 存缓存前删掉本工作区自己的产物（只在本轮要存新缓存时做，工单 #73①）
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: sh scripts/ci-prune-workspace-artifacts.sh target
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: 构建并启动 docker compose
+        run: |
+          docker compose up --build -d
+          for service in main collector authelia; do
+            for i in $(seq 1 60); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q $service)")" = healthy ] && break
+              sleep 3
+            done
+          done
+          docker compose ps -a
+      - name: 主系统 PostgreSQL 已建表授权，应用账号核对为最新（#41）
+        run: |
+          docker compose ps -a main-migrate --format '{{.State}} {{.ExitCode}}' | tee migrate-state.txt
+          grep -q "exited 0" migrate-state.txt
+          docker compose logs --no-color main-migrate
+          docker compose exec -T main equip-inspection main pg check
+      - name: 主系统 PostgreSQL 配置基线生效、WAL 归档能落盘、监控账号巡检无异常（#46）
+        run: |
+          docker compose exec -T postgres psql -U postgres -d equip -Atc "SHOW archive_mode; SHOW log_lock_waits; SHOW shared_preload_libraries" | tee pg-settings.txt
+          grep -qx on pg-settings.txt
+          grep -q pg_stat_statements pg-settings.txt
+          docker compose exec -T postgres psql -U postgres -d equip -Atc "SELECT pg_switch_wal()"
+          for i in $(seq 1 20); do
+            docker compose exec -T postgres sh -c 'ls /var/lib/equip-wal-archive | grep -q "^0000"' && break
+            sleep 1
+          done
+          docker compose exec -T postgres sh -c 'ls -l /var/lib/equip-wal-archive'
+          docker compose exec -T postgres sh -c 'ls /var/lib/equip-wal-archive | grep -q "^0000"'
+          docker compose exec -T main equip-inspection main pg health | tee pg-health.txt
+          grep -q "配置基线：8 项与基线一致" pg-health.txt
+          grep -q "\[正常\] WAL 归档" pg-health.txt
+      - name: 主系统 PostgreSQL 基础备份在库容器里能做并通过校验（#44，按时间点恢复的起点）
+        run: |
+          docker compose exec -T -u postgres postgres /etc/equip-postgres/pitr/base-backup.sh
+          docker compose exec -T postgres sh -c 'ls /var/lib/equip-pg-base | grep -q "^2"'
+      - name: 端到端冒烟（对 compose 环境：管理端经网关 + Authelia 登录，采集端直连；在 tester 容器内运行）
+        run: |
+          docker compose run --rm tester ei-smoke \
+            --collector-url http://collector:5001 --main-url https://admin.equip-demo.example.com:8443 \
+            --auth-url https://auth.equip-demo.example.com:8443 --insecure
+      - name: 备份车道独立进程在跑，容器内备份点可列出且校验通过（冒烟 ⑨ 已经页面做过一次立即备份）
+        run: |
+          docker compose ps main-backup-worker --format '{{.State}}' | grep -q running
+          docker compose exec -T main-backup-worker equip-inspection main backup list | tee backup-list.txt
+          grep -q "成功" backup-list.txt
+          docker compose exec -T main-backup-worker sh -c 'equip-inspection main backup verify "$(equip-inspection main backup list | head -1 | cut -f1)" --full'
+      - name: 失败时输出各服务日志
+        if: failure()
+        run: docker compose logs --no-color
+      - name: 收尾
+        if: always()
+        run: docker compose down -v
+
+  baremetal-postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust 工具链版本（同时算出缓存键里的编译器版本）
+        id: toolchain
+        run: |
+          cargo --version && rustc --version
+          echo "rustc=$(rustc -vV | sed -n 's/^release: //p')-$(rustc -vV | sed -n 's/^commit-hash: //p' | cut -c1-9)" >> "$GITHUB_OUTPUT"
+      - name: 编译缓存（调试版主程序的依赖；键的组成见文件开头，工单 #73①）
+        id: cargo-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-rustc${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-rustc${{ steps.toolchain.outputs.rustc }}-
+      - name: 按运维文档装 PostgreSQL 18（PGDG 官方源）
+        run: |
+          # 运行机自带的旧版集群先停掉，免得占 5432（空测试机上没有这一步）
+          sudo systemctl stop postgresql || true
+          for cluster in $(pg_lsclusters -h 2>/dev/null | awk '{print $1"/"$2}'); do sudo pg_dropcluster --stop "${cluster%/*}" "${cluster#*/}"; done
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+          # 运行机预装了 18 的程序时装包不会再建集群（上面已删），补建；空测试机上装包已建好，这一行跳过
+          pg_lsclusters -h | awk '$1=="18" && $2=="main"' | grep -q . || sudo pg_createcluster 18 main --start
+          pg_lsclusters
+      - name: setup-host.sh 配置基线、账号、pg_hba、归档
+        run: |
+          sudo EQUIP_MIGRATOR_PASSWORD=ci-mig EQUIP_APP_PASSWORD=ci-app EQUIP_MONITOR_PASSWORD=ci-mon \
+            deploy/postgres/setup-host.sh --app-cidr 127.0.0.1/32 --version 18
+          # 本机改过内存后重跑一遍：脚本应可重复执行，本机设置不许冲掉（#66 ④）
+          echo "shared_buffers = 256MB" | sudo tee -a /etc/postgresql/18/main/conf.d/equip-local.conf
+          # 旧版本脚本装的基线叫 equip.conf，会盖住本机设置；重跑时应清掉
+          sudo cp /etc/postgresql/18/main/conf.d/00-equip.conf /etc/postgresql/18/main/conf.d/equip.conf
+          sudo EQUIP_MIGRATOR_PASSWORD=ci-mig EQUIP_APP_PASSWORD=ci-app EQUIP_MONITOR_PASSWORD=ci-mon \
+            deploy/postgres/setup-host.sh --app-cidr 127.0.0.1/32 --version 18
+          [ "$(sudo -u postgres psql -Atc 'SHOW shared_buffers')" = 256MB ] || { echo "equip-local.conf 里的本机内存设置没有生效"; exit 1; }
+          systemctl is-enabled equip-base-backup.timer
+          # 超级账号走网络应被拒（只许本机套接字）
+          if PGPASSWORD=x psql -h 127.0.0.1 -U postgres -d postgres -c "SELECT 1" 2>/dev/null; then echo "超级账号走网络本应被拒"; exit 1; fi
+      - name: 迁移、核对、巡检
+        env:
+          MAIN_PG_URL: postgres://equip_app:ci-app@127.0.0.1:5432/equip
+          MAIN_PG_MIGRATE_URL: postgres://equip_migrator:ci-mig@127.0.0.1:5432/equip
+          MAIN_PG_MONITOR_URL: postgres://equip_monitor:ci-mon@127.0.0.1:5432/equip
+        run: |
+          cargo build --locked -p ei-app
+          target/debug/equip-inspection main pg migrate
+          target/debug/equip-inspection main pg check
+          sudo -u postgres psql -d equip -Atc "SELECT pg_switch_wal()"
+          sleep 3
+          sudo ls /var/lib/equip-wal-archive | grep -q "^0000"
+          target/debug/equip-inspection main pg health | tee pg-health.txt
+          grep -q "配置基线：8 项与基线一致" pg-health.txt
+          grep -q "\[正常\] WAL 归档" pg-health.txt
+          # 基础备份（#66 ②）：没做过是「注意」，做一次变「正常」，做失败变「异常」（巡检退出码非 0）
+          grep -q "\[注意\] 基础备份" pg-health.txt
+          sudo systemctl start equip-base-backup
+          target/debug/equip-inspection main pg health | grep "\[正常\] 基础备份"
+          sudo sed -i 's#^BASE_BACKUP_DIR=.*#BASE_BACKUP_DIR=/proc/none#' /etc/default/equip-base-backup
+          if sudo systemctl start equip-base-backup; then echo "落点建不了本应失败"; exit 1; fi
+          if target/debug/equip-inspection main pg health > pg-health.txt; then echo "基础备份失败巡检本应报异常"; exit 1; fi
+          grep "\[异常\] 基础备份" pg-health.txt
+      - name: 应用正式部署：安装、发版、自动拉起、退回（docs/deploy.md，#66 ⑤）
+        run: |
+          sudo deploy/app/equip-deploy setup main
+          if sudo equip-deploy release main target/debug/equip-inspection 1.0; then echo "没填完设置本应不让发版"; exit 1; fi
+          sudo sed -i -e "s/^FERRY_PASSPHRASE=.*/FERRY_PASSPHRASE=$(openssl rand -hex 32)/" -e "s/^AUTH_GATEWAY_SECRET=.*/AUTH_GATEWAY_SECRET=$(openssl rand -hex 32)/" \
+            -e 's/equip_app:待填@待填/equip_app:ci-app@127.0.0.1/' -e 's/equip_monitor:待填@待填/equip_monitor:ci-mon@127.0.0.1/' \
+            -e 's#^COLLECTOR_PUBLIC_URL=.*#COLLECTOR_PUBLIC_URL=https://collector.example.com#' -e 's#^AUTHELIA_LOGOUT_URL=.*#AUTHELIA_LOGOUT_URL=https://auth.example.com/logout#' \
+            -e 's#^MAIN_BACKUP_DIR=.*#MAIN_BACKUP_DIR=/var/backups/equip-main#' -e 's/^MAIN_PG_DATA_DISK_GB=.*/MAIN_PG_DATA_DISK_GB=50/' /etc/equip-inspection/main.env
+          sudo sed -i 's/equip_migrator:待填@待填/equip_migrator:ci-mig@127.0.0.1/' /etc/equip-inspection/main-backup.env
+          sudo equip-deploy release main target/debug/equip-inspection 1.0
+          # 网页进程被杀：几秒内自动拉起
+          sudo systemctl kill -s KILL equip-main-web
+          sleep 8
+          target/debug/equip-inspection healthcheck http://127.0.0.1:5002/healthz
+          # 发一版表结构没变的，再退回来
+          cp target/debug/equip-inspection next && printf x >> next
+          sudo equip-deploy release main ./next 1.1
+          sudo equip-deploy status main | tee status.txt && grep -q "现行版：1.1" status.txt
+          sudo equip-deploy rollback main
+          sudo equip-deploy status main | tee status.txt && grep -q "现行版：1.0" status.txt
+          for unit in equip-main-web equip-main-worker equip-main-backup; do systemctl is-enabled $unit; systemctl is-active $unit; done
+          sudo journalctl --namespace=equip -u equip-main-worker -n 5 --no-pager | grep -q .
+          # 采集端：同一套脚本
+          sudo deploy/app/equip-deploy setup collector
+          sudo sed -i -e "s/^FERRY_PASSPHRASE=.*/FERRY_PASSPHRASE=$(openssl rand -hex 32)/" -e 's/^COLLECTOR_TRUSTED_PROXY_HOPS=.*/COLLECTOR_TRUSTED_PROXY_HOPS=1/' \
+            -e 's/^COLLECTOR_OPS_KEY=.*/COLLECTOR_OPS_KEY=/' -e 's#^COLLECTOR_BACKUP_DIR=.*#COLLECTOR_BACKUP_DIR=/var/backups/equip-collector#' /etc/equip-inspection/collector.env
+          sudo equip-deploy release collector target/debug/equip-inspection 1.0
+          sudo equip-deploy release collector ./next 1.1
+          sudo equip-deploy rollback collector
+      # 上面退的是表结构没变的版本；这一步造一份表结构高一版的程序，把「改过表结构、连数据一起退」也走一遍（docs/deploy.md 第 5 节，#85）
+      - name: 退版演练：新版改过表结构，连数据一起退回（#85）
+        run: |
+          cp target/debug/equip-inspection released
+          scripts/ci-build-next-schema.sh ./next-schema
+          sudo scripts/ci-rollback-with-data-drill.sh ./released ./next-schema
+      - name: 出错时看应用日志
+        if: failure()
+        run: sudo journalctl --namespace=equip --no-pager -n 200 || true
+      - name: 存缓存前删掉本工作区自己的产物（只在本轮要存新缓存时做，工单 #73①）
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: sh scripts/ci-prune-workspace-artifacts.sh target
+
+  # 发行版只在这里编一次，冒烟与恢复演练都用这一份（分工与理由见文件开头，工单 #73②）。
+  cutover-drill:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18   # 与正式口径同一大版本（#46）
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # 冒烟与各项演练用这个超级用户连接为每套本地环境建一个带时间戳的库和一对迁移/应用账号，跑完删掉（crates/ei-smoke/src/local_pg.rs）
+      EI_TEST_PG_URL: postgres://postgres:ci-only-password@127.0.0.1:5432/postgres
+      # 本作业的程序现在都不读这个变量（只有 cargo test 的测试夹具读）；本地冒烟与恢复演练原先所在的测试作业设着它，
+      # 挪过来（工单 #73②）时照原样带上，保证这几步的环境与挪动前一致。
+      EI_REQUIRE_PG: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust 工具链版本（同时算出缓存键里的编译器版本）
+        id: toolchain
+        run: |
+          cargo --version && rustc --version
+          echo "rustc=$(rustc -vV | sed -n 's/^release: //p')-$(rustc -vV | sed -n 's/^commit-hash: //p' | cut -c1-9)" >> "$GITHUB_OUTPUT"
+      - name: 编译缓存（发行版依赖；键的组成见文件开头，工单 #73①）
+        id: cargo-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-rustc${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-v1-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-rustc${{ steps.toolchain.outputs.rustc }}-
+      - name: 编主程序与冒烟程序（发行版；全轮只在运行机上编这一次，工单 #73②）
+        run: cargo build --release --locked -p ei-app -p ei-smoke
+      - name: 本地进程方式端到端冒烟
+        run: target/release/ei-smoke --local --bin target/release/equip-inspection --sample-dir sample
+      - name: 恢复演练（备份 → 恢复 → 摆渡包重放对账 → 冒烟 → 干净环境命令行恢复 → 冒烟 → 采集端库备份恢复，#7 第 5 条、#58）
+        run: target/release/ei-smoke --restore-drill --bin target/release/equip-inspection --sample-dir sample
+      # 这一项不用上面的 PostgreSQL 服务，也不用编出来的程序：脚本用运行机预装的 PostgreSQL 服务端程序（/usr/lib/postgresql/*/bin）
+      # 在临时目录另起一个只走本机套接字的库（端口号 55432，不监听网络），与 5432 上的服务互不相干。
+      - name: 数据库按时间点恢复演练（基础备份 + WAL 归档 → 恢复到指定时刻 → 核对行数，#44）
+        run: deploy/postgres/pitr/drill.sh
+      - name: 存缓存前删掉本工作区自己的产物（只在本轮要存新缓存时做，工单 #73①）
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: sh scripts/ci-prune-workspace-artifacts.sh target

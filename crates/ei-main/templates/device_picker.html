@@ -1,0 +1,8 @@
+{# 勾选多台设备（工单 #67 ②）：按事业部收起、可搜编号名称、当场报已选几台；不把几百台平铺在一屏上。
+   数据：picker.groups = [{division, count, open, devices: [{id, code, name, hint, checked}]}]（见 web/pages.rs device_picker）。
+   没有脚本时：展开事业部照常逐台勾，只是没有搜索与计数。 #}
+<div class="dp"><div class="filt"><b class="dp-count">按事业部展开勾选</b><label hidden>搜设备 <input type="search" class="dp-q" placeholder="编号或名称"></label></div>
+{% for g in picker.groups %}<details{% if g.open %} open{% endif %} data-open="{{ 1 if g.open else 0 }}"><summary>{{ g.division }}（{{ g.count }} 台<span class="dp-n"></span>）</summary>
+<label><input type="checkbox" class="dp-all"> 全选{{ g.division }}</label><div class="ds">
+{% for d in g.devices %}<label><input type="checkbox" name="device_ids" value="{{ d.id }}"{% if d.checked %} checked{% endif %}> {{ d.code }} {{ d.name }}{% if d.hint %}（{{ d.hint }}）{% endif %}</label>
+{% endfor %}</div></details>{% else %}<p class="muted">账号范围内没有在用设备。</p>{% endfor %}</div>

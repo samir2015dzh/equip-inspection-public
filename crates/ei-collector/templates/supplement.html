@@ -1,0 +1,81 @@
+{# 追加异常补充上报页（#9 第 2 条）：本班已有记录、但这台手机没有修改凭证时看到的是本页，不是改单表。
+   只能报「发现了异常」（勾选项 + 说明 + 可选故障照），不能把原记录的异常改成正常、不能改别的内容；
+   提交后另起一条关联本班的补充记录，主系统直接开异常事件并通知设备员。
+   #12：顶部吸顶设备核对条（第 4 条）、故障照 1–3 张与常见故障快捷标签（第 6 条）与填表页同口径；提交、草稿、滑块、直拍与填表页共用脚本。
+   #21 第 2 条：补充上报模块关闭（supplement_enabled 为假）时本页只剩「本班已提交」说明、班次切换与本机记录入口，没有补充上报表单。
+   工单 #79③：这台手机其实就是本班的提交人、只是提交的响应丢了又刷新了页面时，也会落到本页。页面脚本发现本机草稿里存着
+   本班发出去过的提交编号（scripts.html 的 sent_submit_id），就自动拿它去换回修改凭证（POST，编号在请求体里、不进地址）：
+   换到了当场提示并转走——发出去之后内容没再动过的去收据页，动过的去改单页（草稿会在那里恢复，核对后按修改提交）；
+   换不到（编号不对、那一班已锁定、这台手机本来就不是提交人……）什么都不显示，照旧留在本页。没有脚本时本页不变。
+   服务端的核对与限制见 web.rs 的 recover_edit。 #}
+{% extends "base.html" %}{% block body %}
+{% include "device_bar.html" %}
+{% if has_base %}<div class="ok" id="edit-recovery" data-draft-key="{{ token }}:fill:{{ biz_date }}.{{ shift_key }}" data-action="/f/{{ token }}/recover-edit" role="status" hidden></div>
+<script>
+(function(){var box=document.getElementById('edit-recovery'),draft=null;
+  try{draft=JSON.parse(localStorage.getItem('draft:'+box.dataset.draftKey)||'null');}catch(ignored){}
+  var sent=draft&&draft.sent_submit_id;if(!sent||!window.XMLHttpRequest)return;
+  var xhr=new XMLHttpRequest();xhr.open('POST',box.dataset.action);xhr.setRequestHeader('Content-Type','application/x-www-form-urlencoded');
+  xhr.onload=function(){var body=null;try{body=JSON.parse(xhr.responseText);}catch(ignored){}
+    if(!body||!body.ok)return;
+    // 给落地页留个记号，由它显示「已找回你这台手机的修改权」（edit_recovered.html）
+    try{sessionStorage.setItem('edit_recovered',box.dataset.draftKey);}catch(ignored){}
+    box.textContent='已找回你这台手机的修改权，正在打开…';box.hidden=false;
+    window.location.replace(draft.changed_after_send?body.edit_url:body.receipt_url);};
+  xhr.send('submit_id='+encodeURIComponent(sent));})();
+</script>{% endif %}
+{% if not supplement_enabled %}
+<div class="card"><h2>本班已提交</h2>
+{% include "device_state.html" %}
+<label class="title">选择班次</label>
+<div class="shiftbar">{% for c in choices %}<a href="/f/{{ token }}?shift={{ c.value }}" class="{{ 'on' if c.on else '' }}">{{ c.relation }}<br>{{ c.name }} {{ c.span }}</a>{% endfor %}</div>
+<p class="belong" id="belong-label">{{ belong_label }}</p>
+{% if problem %}<div class="error">{{ problem }}</div>{% endif %}
+<div class="warn"><b>本班已由 {{ first_signer }} 于 {{ first_time }} 提交过</b>。{{ no_edit_right_hint }}<br>
+{{ closed_hint }}</div>
+{% include "hours_hint.html" %}
+<p class="muted"><a href="/f/{{ token }}/history">本班已填内容与本机状态</a></p></div>
+{% else %}
+<form id="supplement-form" data-async-submit data-draft-key="{{ token }}:supplement:{{ biz_date }}.{{ shift_key }}" data-fresh="{{ '0' if problem else '1' }}" method="post" action="/f/{{ token }}/supplement" enctype="multipart/form-data">
+<input type="hidden" name="biz_date" value="{{ biz_date }}"><input type="hidden" name="shift_key" value="{{ shift_key }}">
+<input type="hidden" name="open_id" value="{{ open_id }}"><input type="hidden" name="submit_id" value="">
+<div class="card"><h2>追加异常补充上报</h2>
+{% include "device_state.html" %}
+<label class="title">选择班次</label>
+<div class="shiftbar">{% for c in choices %}<a href="/f/{{ token }}?shift={{ c.value }}" class="{{ 'on' if c.on else '' }}">{{ c.relation }}<br>{{ c.name }} {{ c.span }}</a>{% endfor %}</div>
+<p class="belong" id="belong-label">正在填写：{{ belong_label }}</p>
+{% if problem %}<div class="error">{{ problem }}</div>{% endif %}
+{% if has_base %}<div class="warn"><b>本班已由 {{ first_signer }} 于 {{ first_time }} 提交过</b>。{{ no_edit_right_hint }}<br>
+如果你发现了新的异常，可以在下面<b>追加异常补充上报</b>：不会改动原记录，提交后会直接通知设备员。补充上报不能把异常改成正常；原记录填错了请联系提交人或设备员。</div>
+{% else %}<div class="warn">本班还没有点检记录，请<a href="/f/{{ token }}?shift={{ biz_date }}.{{ shift_key }}">直接填写点检表</a>。</div>{% endif %}
+{% include "hours_hint.html" %}
+<div class="ok" id="draft-restored" hidden>已恢复这部手机上暂存的填写内容和照片，请核对后提交。</div></div>
+<div class="card"><label class="title"><span class="step">1</span>勾选发现异常的点检项，并写明情况</label>
+{% for item in items %}<div class="item" data-supplement-item><label class="title check"><input type="checkbox" name="abnormal_{{ item.id }}" value="1" {% if item.v.abnormal %}checked{% endif %}> {{ item.seq }}. {{ item.name }}</label>
+<div class="std">{% if item.part %}{{ item.part }}｜{% endif %}标准：{{ item.standard or '—' }}{% if item.base_status == 'abnormal' %}｜<b class="abn-text">原记录已报异常</b>{% endif %}</div>
+{% if fault_tags %}<div class="chips" data-tags>{% for tag in fault_tags %}<button type="button" data-tag="{{ tag }}">{{ tag }}</button>{% endfor %}</div>{% endif %}
+<input type="text" name="note_{{ item.id }}" placeholder="发现的异常情况（勾选后必填，可点上面的常见故障）" value="{{ item.v.note }}">
+{% set item_id = item.id %}{% set photo_label = "故障照片（选填）" %}{% include "fault_slots.html" %}</div>{% endfor %}</div>
+<div class="card"><label class="title">实际发现时间（选填）</label><input type="datetime-local" name="discovered_at" value="{{ values.discovered_at }}">
+<label class="title"><span class="step">2</span>上报人签名（必填）</label><input type="text" id="signer" name="signer" placeholder="填写本人姓名" value="{{ values.signer }}" autocomplete="off">
+<div class="warn" id="signer-hint" hidden></div>
+<div class="chips" id="signer-chips" hidden><span class="muted chips-label">最近用过：</span></div>
+<div id="upload-box" hidden><div class="progress"><div id="upload-bar"></div></div><p id="upload-status"></p><button type="button" id="retry-button" class="plain" hidden>重试提交</button></div>
+<button type="submit">提交异常补充上报</button>
+<p class="muted"><a href="/f/{{ token }}/history">本班已填内容与本机状态</a></p></div>
+</form>
+{% include "scripts.html" %}
+{% include "slider_widget.html" %}
+{% include "in_page_camera.html" %}
+{% include "fault_photos.html" %}
+<script>
+// 常见故障快捷标签（#12 第 6 条）：点一下填进情况说明，并勾上这一项
+document.querySelectorAll('[data-supplement-item]').forEach(function(item){
+  var tags=item.querySelector('[data-tags]'),note=item.querySelector('input[name^=note_]'),box=item.querySelector('input[name^=abnormal_]');
+  if(tags)tags.addEventListener('click',function(e){var tag=e.target.dataset&&e.target.dataset.tag;if(!tag)return;
+    var text=note.value.trim();if(text.split(/[、，,；;\s]+/).indexOf(tag)<0)note.value=text?text+'、'+tag:tag;
+    note.dispatchEvent(new Event('input',{bubbles:true}));if(!box.checked){box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));}});
+});
+</script>
+{% endif %}
+{% endblock %}

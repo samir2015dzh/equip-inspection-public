@@ -1,0 +1,12 @@
+{# 模板历史版本与现行点检项（#10）：每次发布留一个版本快照与变更摘要；点检记录固化所用版本。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>{{ template.name }} · 历史版本</h2>
+<p class="muted"><a href="/templates">← 模板列表</a>　本页地址：<a href="/templates/{{ template.id }}/versions">/templates/{{ template.id }}/versions</a>　现行 v{{ template.current_version }}</p>
+<table><tr><th>版本</th><th>变更摘要</th><th>来源</th><th>发布人</th><th>发布时间</th></tr>
+{% for v in versions %}<tr><td>v{{ v.version }}{% if v.version == template.current_version %} <span class="tag">现行</span>{% endif %}</td><td>{{ v.change_summary }}</td>
+<td>{{ v.source }}</td><td>{{ v.published_by }}</td><td class="muted">{{ v.published_at|t }}</td></tr>{% endfor %}</table></div>
+<div class="card"><h3>现行版本点检项</h3>
+<table><tr><th>序号</th><th>部位</th><th>点检项</th><th>标准</th><th>方法</th><th>填法</th><th>正常范围</th><th>必填</th><th>关键安全项</th></tr>
+{% for i in items %}<tr><td>{{ i.seq }}</td><td>{{ i.part }}</td><td>{{ i.name }}</td><td>{{ i.standard }}</td><td>{{ i.method }}</td><td>{{ i.fill_kind }}</td>
+<td>{{ i.range }}{% if i.range_source %} <span class="muted">（{{ i.range_source }}）</span>{% endif %}</td><td>{% if i.required %}是{% endif %}</td><td>{% if i.safety_critical %}<span class="red">是</span>{% endif %}</td></tr>{% endfor %}</table></div>
+{% endblock %}

@@ -1,0 +1,4 @@
+{# 提示页：无权限（403）、找不到（404，越权同样 404）、操作失败（500）。 #}
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>{{ title }}</h2><p>{{ text }}</p><p><a href="/">回到完成情况</a></p></div>
+{% endblock %}

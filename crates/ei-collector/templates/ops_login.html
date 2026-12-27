@@ -1,0 +1,10 @@
+{# 采集端运维登录页（#31 第 5 条）：运维口令不再走 URL 查询串，改 POST 登录换短期 HttpOnly 会话 Cookie（30 分钟有效），
+   或由自动化脚本通过请求头 X-Ops-Key 鉴权；失败计数接入 guard，连续失败锁定。 #}
+{% extends "base.html" %}{% block body %}<div class="card"><h2>采集端运维登录</h2>
+{% if error %}<div class="err">{{ error }}</div>{% endif %}
+<p class="muted">请输入采集端运维口令（COLLECTOR_OPS_KEY）以获取 30 分钟短期运维会话；脚本访问 `/ops/queue.json` 请改用请求头 <code>X-Ops-Key</code>。</p>
+<form method="post" action="/ops/login">
+<input type="hidden" name="next" value="{{ next }}">
+<label>运维口令<input type="password" name="key" autocomplete="off" required></label>
+<div style="margin-top:12px"><button type="submit">登录运维页</button></div>
+</form></div>{% endblock %}

@@ -1,0 +1,78 @@
+# 大历史数据量的规模测试（工单 #89 ⑥）：造几百台设备、一年以上的虚构数据，跑平时不跑的规模用例（cargo test 里标 #[ignore] 的），
+#   看清理、备份恢复、整套验收在这个量级还过得去；各步耗时写进运行摘要，跟前几周比。
+# 每周一北京时间凌晨 2 点自动跑一次，也可手动触发；不随推送跑（一次几十分钟）。
+# 定时只在默认分支、且开着 Actions 的仓库里生效；仓库连续 60 天没有动静时 GitHub 会自己停掉定时，到 Actions 页点一下就恢复。
+name: scale-test
+on:
+  schedule:
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+    inputs:
+      devices:
+        description: 设备台数
+        default: "300"
+      days:
+        description: 历史天数
+        default: "365"
+
+concurrency:
+  group: scale-test
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size 1g
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      EI_TEST_PG_URL: postgres://postgres:ci-only-password@127.0.0.1:5432/postgres
+      EI_REQUIRE_PG: "1"
+      EI_SCALE_DEVICES: ${{ github.event.inputs.devices || '300' }}
+      EI_SCALE_DAYS: ${{ github.event.inputs.days || '365' }}
+      EI_PG47_DEVICES: ${{ github.event.inputs.devices || '300' }}
+      EI_PG47_DAYS: ${{ github.event.inputs.days || '365' }}
+      EI_PG47_SECONDS: "300"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-scale-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: 编译（release，调试版慢一个数量级）
+        run: cargo test --release --locked -p ei-main --lib --no-run
+      - name: 规模用例（一个接一个跑，互不抢机器）
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p ei-main --lib -- --ignored --nocapture --test-threads=1 | tee scale.log
+      - name: 结果写进运行摘要
+        if: always()
+        run: |
+          {
+            echo "### 规模测试（${EI_SCALE_DEVICES} 台、${EI_SCALE_DAYS} 天，$(nproc) 核）"
+            echo '```'
+            tail -n 300 scale.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: scale-test-log
+          path: scale.log

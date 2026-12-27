@@ -1,0 +1,14 @@
+# 每天 04:00 做一次基础备份，错开备份页的定时备份（默认 02:00）。要改时刻：systemctl edit equip-base-backup.timer，写
+#   [Timer]
+#   OnCalendar=
+#   OnCalendar=*-*-* 05:00:00
+[Unit]
+Description=设备点检：每天一次数据库基础备份
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+# 到点时机器关着的，开机后补做
+Persistent=true
+
+[Install]
+WantedBy=timers.target

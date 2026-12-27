@@ -1,0 +1,51 @@
+{# 网页内直拍（#9 第 4 条，开关 COLLECTOR_IN_PAGE_CAMERA；#35 起默认开，显式设 0 才关，正式立项时保密部门可要求关闭）。
+   开启后：照片入口换成「网页内直拍」——页面直接打开后置摄像头取景，拍下后放进原来的上传项，
+   系统相机 / 选原图文件入口隐藏（只能现拍，不能从相册挑旧照片）。
+   代价（必须写清）：网页内拍出的照片是浏览器重新编码的 JPEG，没有 EXIF（没有拍摄时间等信息），
+   主系统事后校验时这类照片的证据等级最高只到「中」（与相册转码抹掉 EXIF 的照片同档）。
+   摄像头用不了时（浏览器只在 HTTPS 下允许网页开摄像头；或操作者拒绝了相机权限），提示原因并恢复系统入口，不卡住提交。
+   成片的像素（工单 #71④，如实说明）：调摄像头时只指定了后置镜头（facingMode），**没有指定分辨率**，成片就是摄像头视频流的一帧，
+   像素多少取决于各家浏览器的默认值——可能只有 640×480 或 1280×720，远小于系统相机的原图；铭牌小字是否看得清、
+   文件比系统相机原图小多少，目前都没有实测数据，待真机核实（docs/device-uat-checklist.md 的 UAT-23）。
+   核实之前不加分辨率要求：加了之后个别机型可能打不开摄像头，同样要真机验证。
+   画面出来之前点「拍下」不算数：那时画面宽高是 0，画布转不出图，原来会把 4 个字节的 "null" 当照片放进上传项。
+   所以按钮等画面出来（videoWidth 大于 0）才能点；万一还是没转成图，留在取景框里请操作者再拍一次。 #}
+{% if in_page_camera %}
+<div class="warn" id="in-page-camera-note">本页使用「网页内直拍」：照片只能现场拍。网页拍的照片没有拍摄时间等原始信息（EXIF），证据等级最高记为「中」。</div>
+<script>
+(function(){
+  var JPEG_QUALITY=0.92;   // 把拍下的那一帧重新编码成 JPEG 时的压缩质量（0–1）；成片像素由浏览器默认的视频流分辨率决定，待真机核实（工单 #71④）
+  var buttons=document.querySelectorAll('button.inpage-cam');if(!buttons.length)return;
+  function systemPicks(show){Array.prototype.forEach.call(document.querySelectorAll('.system-pick'),
+    function(el){el.style.display=show?'':'none';});}
+  function unavailable(text){systemPicks(true);
+    Array.prototype.forEach.call(buttons,function(b){b.disabled=true;});
+    var note=document.createElement('div');note.className='warn';note.textContent=text;
+    buttons[0].parentNode.insertBefore(note,buttons[0]);}
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!window.DataTransfer){
+    unavailable('这个页面打不开摄像头（网页内直拍需要 HTTPS 地址和较新的浏览器），已改回系统拍照入口。');return;}
+  systemPicks(false);
+  Array.prototype.forEach.call(buttons,function(button){button.addEventListener('click',function(){
+    var target=document.querySelector('input[name="'+button.dataset.target+'"]');
+    navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false}).then(function(stream){
+      var modal=document.createElement('div');modal.className='modal';
+      modal.innerHTML='<div class="card"><video autoplay playsinline style="width:100%;border-radius:8px"></video>'+
+        '<p><button type="button" class="shoot" disabled>拍下</button></p><a class="btn plain cancel" href="#">取消</a></div>';
+      document.body.appendChild(modal);var video=modal.querySelector('video'),shoot=modal.querySelector('.shoot');video.srcObject=stream;
+      ['loadeddata','playing','resize'].forEach(function(name){video.addEventListener(name,function(){shoot.disabled=!video.videoWidth;});});
+      function close(){stream.getTracks().forEach(function(t){t.stop();});modal.remove();}
+      modal.querySelector('.cancel').addEventListener('click',function(e){e.preventDefault();close();});
+      shoot.addEventListener('click',function(){
+        var canvas=document.createElement('canvas');canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+        canvas.getContext('2d').drawImage(video,0,0);
+        canvas.toBlob(function(blob){
+          if(!blob||!blob.size){shoot.textContent='没拍成，请再拍一次';return;}
+          var box=new DataTransfer();
+          box.items.add(new File([blob],'inpage_'+Date.now()+'.jpg',{type:'image/jpeg',lastModified:Date.now()}));
+          target.files=box.files;target.dispatchEvent(new Event('change',{bubbles:true}));
+          button.textContent='📷 已拍好，点这里重拍';close();},'image/jpeg',JPEG_QUALITY);});
+    }).catch(function(){unavailable('没能打开摄像头（可能拒绝了相机权限），已改回系统拍照入口。');});
+  });});
+})();
+</script>
+{% endif %}

@@ -1,0 +1,6 @@
+{# 清单公共筛选项（工单 #67 ①，数据见 web/paging.rs 的 ListFilter）：归属（事业部 / 班组）、日期、设备。
+   放在各页自己的 <form class="filt"> 里；no_dates 为真时不出日期（与日期无关的清单）。 #}
+<label>归属 <select name="unit"><option value="">全部</option>{% for u in lf.units %}<optgroup label="{{ u.division }}"><option value="{{ u.division }}"{% if lf.unit == u.division %} selected{% endif %}>{{ u.division }}（全部班组）</option>
+{% for team in u.teams %}{% set value = u.division ~ "|" ~ team %}<option value="{{ value }}"{% if lf.unit == value %} selected{% endif %}>{{ u.division }} · {{ team or "未分班组" }}</option>{% endfor %}</optgroup>{% endfor %}</select></label>
+<label>设备 <input name="q" value="{{ lf.q }}" size="12" placeholder="{{ q_hint or '编号或名称' }}"></label>
+{% if not no_dates %}<label>日期 <input type="date" name="from" value="{{ lf.from }}" aria-label="从哪天"> 至 <input type="date" name="to" value="{{ lf.to }}" aria-label="到哪天"></label>{% endif %}
